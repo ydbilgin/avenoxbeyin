@@ -601,6 +601,48 @@ Yeniden üretme: istekleri `beyin_v3_jev_client.evaluate` ile `shadow` modda kur
 
 **Yalnız bloğu silip `"provider": "google"` satırını bırakmayın.** Önceki sürümler bilinmeyen sağlayıcı adını `typesafe` gibi okur: `TYPESAFE_API_KEY` tanımlıysa notlar seçmediğiniz TypeSafe'e gider. Bu sürüm bloksuz `google` ayarını reddeder, ama önceki sürüm bu korumayı içermez. Geri almadan sonra 1. adımı atladıysanız bloğu ve `"provider": "google"` satırını birlikte silin.
 
+## OpenAI Decisions API (isteğe bağlı, henüz ölçülmedi)
+
+OpenAI'ın Decisions API'si (`POST https://api.openai.com/v1/decisions`, model `gpt-6-luna`) Jev'in sorduğu üç soru türünü başka adlarla cevaplar: `noul` için `predicate` (olasılık), ölçütlü `score` için sıralı `levels`, ölçütlü `choice` için `choices`. Bu sağlayıcı yalnız açıkça seçilince kullanılır; varsayılan sağlayıcı değişmez. **Hiçbir OpenAI modeli için ölçülmüş eşik satırı yoktur: `on` modunda da her cevap gölge gibi işlenir**, puanlar yalnız kaydedilir, sonucu değiştirmez. Ölçüm yapılıp satır eklenene kadar bu sağlayıcı yalnız ölçüm ve deneme içindir.
+
+```sh
+export OPENAI_API_KEY=...                   # ya da env_file içinde
+python beyin.py jev shadow --provider openai
+python beyin.py jev status                  # calibration: jev_thresholds_unverified_for_openai
+```
+
+- `OPENAI_API_KEY` yalnız kayıtlı sağlayıcı `openai` iken okunur (ortamdan ya da `env_file`'dan). Ortamda bulunması tek başına hiçbir şeyi değiştirmez; başka sağlayıcıların anahtarı OpenAI'a, OpenAI anahtarı başka sağlayıcıya gitmez. Anahtar yoksa yeni bir istek gönderilmez, `credentials_missing` ile yerel sonuca düşer; süresi dolmamış önbellek kaydı diğer sağlayıcılardaki gibi anahtarsız da okunur (ağa çıkılmaz). Anahtar `jev.json`'a, kayda ya da önbelleğe yazılmaz; `Authorization: Bearer` başlığında gider.
+- Adres sabittir. `base_url` ve `TYPESAFE_BASE_URL` bu sağlayıcıyı yönlendirmez; yönlendirme reddedilir.
+- Ayar `jev.json` içinde ayrı bir `openai` bloğundadır (`{"model": "gpt-6-luna"}`). `--model` bu sağlayıcıda `gpt-N-luna[-YYYY-AA-GG]` biçimini kabul eder; başka bir değer argparse tarafından reddedilir (çıkış 2) ya da `openai_model_invalid` ile `jev.json` değişmeden döner. `openai` bloğu olmayan `"provider": "openai"` geçersizdir (`config_invalid`), Google'daki nedenle.
+
+### OpenAI'a ne gönderilir
+
+Giden metin Jev'e gidenle aynıdır (amaç başına sınırlar [Google bölümündeki](#googlea-ne-gönderilir) gibi: `auto_context` 600, `context --jev` 800 karakterlik kesit); gizlilik kapıları aynı koddan geçer. `max_input_chars` Google'daki gibi gönderilen gövdeye uygulanır. Yalnız biçim çevrilir (`openai_wire`): `state` JSON metni olarak `input`'a yazılır, sorular Jev'deki sırayla adlı bir listeye dönüşür. `score` ölçütleri sırayla `levels` olur ve etiketleri sıra numarasıdır (`"0"`, `"1"`, `"2"`); OpenAI'ın `score` değeri bu sıra numaralarının olasılık ağırlıklı ortalamasıdır, yani Jev'in 0-2 ölçeğiyle aynıdır. `choice` ölçütleri `choices` (`value` + `description`) olur.
+
+```json
+{"model": "gpt-6-luna", "input": "{\"request\": \"...\", \"notes\": {...}}",
+ "questions": [{"type": "predicate", "name": "topical", "instructions": "..."},
+               {"type": "predicate", "name": "k0", "instructions": "..."}]}
+```
+
+Cevaptaki liste ada göre eşlenir ve Jev'in cevap biçimine çevrilir (`_openai_answers`); sonra diğer sağlayıcılarla aynı doğrulayıcılardan geçer. Bir soruya `refusal` gelirse bütün cevap atılır ve yerel sonuç kullanılır. Olasılıklar iki haneye yuvarlanmış gelirse toplam denetimine takılır (`probability_sum`); canlı cevap görülmeden gevşetilmedi.
+
+### OpenAI modeli ve kalibrasyon
+
+OpenAI cevabı modeli bildirir (`model`). Bu yüzden OpenRouter'daki gibi eşik satırını **cevaptaki model** seçer (`_openai_calibration`). Cevaptaki model ayardaki model ya da onun tarihli sürümü değilse cevap atılır (`model_mismatch`). Cevapta model yoksa puanlar tutulur ama hiçbir satırla eşleşmez, gölge kalır. `THRESHOLDS` içinde OpenAI satırı yoktur; satır yalnız aşağıdaki ölçümle, cevabın bildirdiği model adıyla eklenir.
+
+### OpenAI ölçümü (yapılmadı)
+
+Ölçüm Google'daki ile aynı yöntemle yapılacak: aynı sentetik dev / holdout, aynı fixture, aynı 12 `memory_assessment` vakası, aynı eşik seçicisi; eşik dev'de seçilir, holdout'a değiştirilmeden uygulanır; her küme için puan ayrımı (AUC) da hesaplanır. Sonuç gelene kadar bu bölümdeki her davranış gölgedir.
+
+### OpenAI ücreti
+
+Decisions rehberine göre (2026-12-16) önbelleksiz girdi milyon token başına 0,10 $, çıkış ücretsiz; önbellek okuması indirimli, önbellek yazması ücretli. Çağrılar kullanıcının OpenAI API hesabına yazılır. `jev status --check` OpenAI'ı yoklamaz; `doctor` ağa çıkmaz.
+
+### OpenAI geri alma
+
+`openai` bloğunu tanımayan önceki sürümler komutla yazılmış dosyayı geçersiz sayar ve danışmanı kapatır (`config_invalid`, `mode: "off"`, ağ çağrısı yok). Önceki sürümde Jev'i yeniden açmak için [Google geri alma](#google-geri-alma) sırasını izleyin: önce bu sürümde `jev off` ya da `jev on --provider typesafe`, sonra geri alma, en son blok silinir. Yalnız bloğu silip `"provider": "openai"` satırını bırakmayın: önceki sürümler bunu `typesafe` gibi okur.
+
 ## Yerel Laya arka ucu (isteğe bağlı)
 
 [Laya](https://github.com/NandhaKishorM/laya), Convai Innovations'ın Apache 2.0 lisanslı, açık ağırlıklı System One karar modelidir. `laya-serve` sunucusu Jev ile aynı `POST /v1/systemone` protokolünü konuşur. Beyin, Laya'yı ayrı kurulan yerel bir sunucu olarak kullanır: Beyin paketine Laya kodu, model ağırlığı veya PyTorch girmez; hook ve CLI `torch` ya da `laya` içe aktarmaz (`tests/v3_stdlib_imports_test.py` bunu denetler). Varsayılan sağlayıcı değişmez; Laya yalnız açıkça seçilince kullanılır ve yalnız gölge modda çalışır: puanları ölçüm için kaydedilir, kullanıcının gördüğü sonucu değiştirmez ([Yalnız gölge mod](#yalnız-gölge-mod)).

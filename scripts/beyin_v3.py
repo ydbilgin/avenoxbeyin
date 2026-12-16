@@ -617,24 +617,26 @@ def load_sync():
     return SyncEngine
 
 
-# Mirror beyin_v3_jev_client.FEATURES, PROVIDERS, OPENROUTER_MODEL and GOOGLE_MODEL and
-# beyin_v3_laya.CHECKPOINTS; duplicated so argument parsing never imports the optional client.
-# tests/v3_jev_toggle_test.py, tests/v3_jev_openrouter_test.py and tests/v3_jev_google_test.py pin them.
+# Mirror beyin_v3_jev_client.FEATURES, PROVIDERS, OPENROUTER_MODEL, GOOGLE_MODEL and OPENAI_MODEL
+# and beyin_v3_laya.CHECKPOINTS; duplicated so argument parsing never imports the optional client.
+# tests/v3_jev_toggle_test.py, tests/v3_jev_openrouter_test.py, tests/v3_jev_google_test.py and
+# tests/v3_jev_openai_test.py pin them.
 JEV_FEATURES = ("context", "review", "answer", "auto_context")
-JEV_PROVIDERS = ("typesafe", "vercel", "laya", "openrouter", "google")
+JEV_PROVIDERS = ("typesafe", "vercel", "laya", "openrouter", "google", "openai")
 LAYA_MODELS = ("multilingual", "english")
 OPENROUTER_MODEL = re.compile(r"~typesafe/jev-latest|typesafe/jev-[0-9]{1,3}\.[0-9]{1,3}(?:\.[0-9]{1,3})?(?:-[0-9]{8})?")
 GOOGLE_MODEL = re.compile(r"gemini-decision-[0-9]{1,3}(?:-[0-9a-z]{1,32})?")
+OPENAI_MODEL = re.compile(r"gpt-[0-9]{1,2}(?:\.[0-9]{1,2})?-luna(?:-[0-9]{4}-[0-9]{2}-[0-9]{2})?")
 
 
 class JevModels(tuple):
-    """`jev --model` choices: a Laya checkpoint, a Jev model id for OpenRouter, or a Gemini Decisions
-    model id for Google. Any other value is refused by argparse as before (exit 2), and the message
-    still lists the Laya checkpoints."""
+    """`jev --model` choices: a Laya checkpoint, a Jev model id for OpenRouter, a Gemini Decisions
+    model id for Google or a Luna model id for OpenAI. Any other value is refused by argparse as
+    before (exit 2), and the message still lists the Laya checkpoints."""
 
     def __contains__(self, value):
         return tuple.__contains__(self, value) or (isinstance(value, str) and bool(
-            OPENROUTER_MODEL.fullmatch(value) or GOOGLE_MODEL.fullmatch(value)))
+            OPENROUTER_MODEL.fullmatch(value) or GOOGLE_MODEL.fullmatch(value) or OPENAI_MODEL.fullmatch(value)))
 
 
 JEV_NOTICE = ("auto_context is on: every turn sends the prompt plus the title and first 600 characters of up to 8 "
@@ -667,6 +669,16 @@ GOOGLE_CALIBRATION = {
     "jev_thresholds_unverified_for_google": ("Model {model} was not measured: its scores are logged like shadow and "
                                              "never change results. Measured models: {measured}."),
 }
+# OpenAI is used only when saved with --provider openai; a missing key never switches providers.
+OPENAI_WARNING = "OPENAI_API_KEY is not set; calls degrade to local results."
+OPENAI_NOTICE = ("provider openai (chosen with --provider openai): the prompt and candidate note titles and "
+                 "excerpts go to {endpoint} (OpenAI Decisions API), model {model}; key OPENAI_API_KEY.")
+# OpenAI's answer names its model; no OpenAI model has measured thresholds yet.
+OPENAI_CALIBRATION = {
+    "checked_per_answer": "Scores change results only in answers that report a measured model: {measured}.",
+    "jev_thresholds_unverified_for_openai": ("Model {model} was not measured: its scores are logged like shadow and "
+                                             "never change results, even with jev on. Measured models: {measured}."),
+}
 LAYA_NOTICE = ("provider laya: calls go only to the local laya-serve at {base_url}; start it with LAYA_HOST=127.0.0.1. "
                "Laya is shadow-only: scores are logged for measurement and never change results.")
 # Coded refusals that deserve a next step. ASCII Turkish, like the other human lines.
@@ -675,6 +687,8 @@ ERROR_HINTS = {
                          "Laya icin: jev shadow --provider laya. Acik mod icin: jev on --provider typesafe."),
     "google_model_invalid": ("Google modeli bir Gemini Decisions modeli olmali: gemini-decision-2 (varsayilan, olculen), "
                              "gemini-decision-1 (olculen) ya da gemini-decision-N[-surum]."),
+    "openai_model_invalid": ("OpenAI modeli bir Decisions modeli olmali: gpt-6-luna (varsayilan, olculmedi) "
+                             "ya da gpt-N-luna[-YYYY-AA-GG]."),
     "openrouter_model_invalid": ("OpenRouter modeli bir Jev modeli olmali: typesafe/jev-1.14-20261014 (varsayilan, olculen), "
                                  "~typesafe/jev-latest ya da typesafe/jev-X.Y[-YYYYMMDD]."),
     # #593: the index names the folder it was built for. A moved vault reaches it through the pin.
@@ -862,7 +876,14 @@ def jev_advice(result):
     if laya:
         result["provider_notice"] = LAYA_NOTICE.format(base_url=result.get("laya", {}).get("base_url", "?"))
     elif result.get("mode") != "off" and not result.get("key_present"):
-        result["warning"] = {"openrouter": OPENROUTER_WARNING, "google": GOOGLE_WARNING}.get(result.get("provider"), JEV_WARNING)
+        result["warning"] = {"openrouter": OPENROUTER_WARNING, "google": GOOGLE_WARNING,
+                             "openai": OPENAI_WARNING}.get(result.get("provider"), JEV_WARNING)
+    if result.get("provider") == "openai":
+        block = result.get("openai", {})
+        result["provider_notice"] = OPENAI_NOTICE.format(endpoint=block.get("endpoint", "?"), model=block.get("model", "?"))
+        if result.get("calibration") in OPENAI_CALIBRATION:
+            result["calibration_notice"] = OPENAI_CALIBRATION[result["calibration"]].format(
+                model=block.get("model", "?"), measured=", ".join(block.get("measured_models", [])) or "none")
     if result.get("provider") == "google":
         block = result.get("google", {})
         result["provider_notice"] = GOOGLE_NOTICE.format(endpoint=block.get("endpoint", "?"), model=block.get("model", "?"))
@@ -2299,12 +2320,14 @@ def parser(note_namespace=None, is_json=False, embedded=True):
     jev.add_argument("--disable", action="append", choices=JEV_FEATURES, default=[])
     jev.add_argument("--provider", choices=JEV_PROVIDERS, help="typesafe (default), laya, a local laya-serve (shadow only), "
                      "openrouter (Jev through OpenRouter; used only when chosen here, key OPENROUTER_API_KEY), "
-                     "or google (Gemini Decisions API; used only when chosen here, key GEMINI_API_KEY)")
+                     "google (Gemini Decisions API; used only when chosen here, key GEMINI_API_KEY), "
+                     "or openai (OpenAI Decisions API, not measured: always shadow; used only when chosen here, key OPENAI_API_KEY)")
     jev.add_argument("--base-url", dest="base_url", help="laya only: loopback URL, default http://127.0.0.1:8765")
     jev.add_argument("--model", choices=JevModels(LAYA_MODELS), metavar="MODEL",
                      help="laya: pinned checkpoint, multilingual (default) or english; openrouter: Jev model, "
                      "default typesafe/jev-1.14-20261014 (the measured one), or ~typesafe/jev-latest, typesafe/jev-X.Y[-YYYYMMDD]; "
-                     "google: gemini-decision-2 (default) or gemini-decision-1, both measured, or gemini-decision-N[-version]")
+                     "google: gemini-decision-2 (default) or gemini-decision-1, both measured, or gemini-decision-N[-version]; "
+                     "openai: gpt-6-luna (default, not measured) or gpt-N-luna[-YYYY-MM-DD]")
     jev.add_argument("--check", action="store_true", help="with status: one GET /health to the local Laya server")
     jev_audit = sub.add_parser("jev-audit", help="Configure auto_context per-note audit logging (local, opt-in)")
     jev_audit.add_argument("mode", choices=("status", "on", "off"), help="Enable, disable, or show audit status")
