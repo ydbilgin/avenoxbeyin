@@ -41,7 +41,7 @@ Kapalı bir özelliğin amacı çağrılırsa istemci anahtar okumadan ve ağa �
 
 ### Çağrı kaydı
 
-Her çağrı state dizinindeki `jev-calls.jsonl` dosyasına tek satırlık sayaç yazar: amaç, mod, sağlayıcı (`provider`), önbellek isabeti, `degraded`, hata kodu, gecikme, giriş token sayısı, HTTP istek sayısı (`http_requests`) ve zaman; OpenRouter sağlayıcısında ayrıca cevabı veren model (`reported_model`, ör. `typesafe/jev-1.14-20261014`), OpenRouter'ın bildirdiği sağlayıcı adı (`reported_provider`, ör. `TypeSafe`) ve ücret (`cost`, OpenRouter'ın `usage.cost` değeri). Diğer sağlayıcıların satırları değişmedi. Sorgu metni, aday metni, yanıt içeriği ve anahtar yazılmaz. Dosya sınırı aşarsa eski yarısı atılır. `jev status` ve `doctor` son 24 saati buradan özetler.
+Her çağrı state dizinindeki `jev-calls.jsonl` dosyasına tek satırlık sayaç yazar: amaç, mod, sağlayıcı (`provider`), önbellek isabeti, `degraded`, hata kodu, gecikme, giriş token sayısı, HTTP istek sayısı (`http_requests`) ve zaman; OpenRouter sağlayıcısında ayrıca cevabı veren model (`reported_model`, ör. `typesafe/jev-1.14-20261014`), OpenRouter'ın bildirdiği sağlayıcı adı (`reported_provider`, ör. `TypeSafe`) ve ücret (`cost`, OpenRouter'ın `usage.cost` değeri); Google sağlayıcısında ayrıca eşiklerin seçildiği ayardaki model (`configured_model`, ör. `gemini-decision-2`), çünkü Gemini cevabı modeli bildirmez. Diğer sağlayıcıların satırları değişmedi. Sorgu metni, aday metni, yanıt içeriği ve anahtar yazılmaz. Dosya sınırı aşarsa eski yarısı atılır. `jev status` ve `doctor` son 24 saati buradan özetler.
 
 ### Elle düzenleme
 
@@ -517,9 +517,9 @@ python beyin.py jev on --provider google                              # varsayı
 python beyin.py jev on --provider google --model gemini-decision-1    # v1'de kalmak için
 ```
 
-- `GEMINI_API_KEY` yalnız kayıtlı sağlayıcı `google` iken okunur (ortamdan ya da `env_file`'dan). Ortamda bulunması tek başına hiçbir şeyi değiştirmez; başka sağlayıcıların anahtarı Google'a gitmez, Google anahtarı da başka sağlayıcıya gitmez. Anahtar yoksa çağrı `credentials_missing` ile yerel sonuca düşer. Anahtar `jev.json`'a, kayda ya da önbelleğe yazılmaz.
+- `GEMINI_API_KEY` yalnız kayıtlı sağlayıcı `google` iken okunur (ortamdan ya da `env_file`'dan). Ortamda bulunması tek başına hiçbir şeyi değiştirmez; başka sağlayıcıların anahtarı Google'a gitmez, Google anahtarı da başka sağlayıcıya gitmez. Anahtar yoksa yeni bir istek gönderilmez, `credentials_missing` ile yerel sonuca düşer. Diğer sağlayıcılarda olduğu gibi süresi dolmamış önbellek kaydı (`cache_ttl`, varsayılan 1 saat) anahtar olmadan da okunur; bu okumada ağa çıkılmaz. Anahtar `jev.json`'a, kayda ya da önbelleğe yazılmaz.
 - Adres sabittir: `POST https://generativelanguage.googleapis.com/v1beta/decisions`. Anahtar `x-goog-api-key` başlığında gider, adreste değil. `base_url` ve `TYPESAFE_BASE_URL` bu sağlayıcıyı yönlendirmez; yönlendirme reddedilir.
-- Ayar `jev.json` içinde ayrı bir `google` bloğundadır (`{"model": "gemini-decision-2"}`); üst düzeydeki TypeSafe `model` değeri korunur. `--model` Google sağlayıcısında `gemini-decision-N[-sürüm]` biçimini kabul eder; başka bir değer argparse tarafından reddedilir (çıkış 2) ya da `google_model_invalid` ile `jev.json` değişmeden döner.
+- Ayar `jev.json` içinde ayrı bir `google` bloğundadır (`{"model": "gemini-decision-2"}`); üst düzeydeki TypeSafe `model` değeri korunur. `--model` Google sağlayıcısında `gemini-decision-N[-sürüm]` biçimini kabul eder; başka bir değer argparse tarafından reddedilir (çıkış 2) ya da `google_model_invalid` ile `jev.json` değişmeden döner. `google` bloğu olmayan `"provider": "google"` geçersizdir (`config_invalid`, danışman kapalı): komut bloğu her zaman yazar; elle yazılmış bloksuz dosyayı önceki sürümler TypeSafe ayarı gibi okurdu (bkz. [Google geri alma](#google-geri-alma)).
 
 ### Google'a ne gönderilir
 
@@ -529,7 +529,9 @@ API `state` alanını kabul etmez (canlı, 2026-12-11: `Unknown parameter 'state
 {"model": "gemini-decision-2", "input": "{\"request\": \"...\", \"scope\": \"auto\", \"notes\": {\"k0\": {\"title\": \"...\", \"excerpt\": \"...\"}}}", "questions": {"topical": {...}, "k0": {...}}}
 ```
 
-Giden metin Jev'e gidenle aynıdır: istem, aday notların başlığı ve en çok 600 karakterlik kesiti (ya da amaçlara göre iddia ve alıntılar). Gizlilik kapıları, sır taraması, `.beyin-remote.json`, `private`, `remote_allowed: false` ve `daily/` kuralları aynı koddan geçer. Sayaç kaydındaki `input_tokens` Gemini'nin `total_input_tokens` değeridir.
+Giden metin Jev'e gidenle aynıdır ve amaca göre değişir: `auto_context`'te istem (en çok 2.000 karakter) ile en çok 8 notun başlığı ve 600 karakterlik kesiti; `context --jev`'de sorgu ile en çok 16 adayın başlığı (160 karakter) ve 800 karakterlik kesiti; `jev-answer` ve `jev-memory`'de iddialar, alıntılar ve çevrelerindeki metin. Gizlilik kapıları (`private`, `remote_allowed: false`, `sensitivity: sensitive`, `.beyin-remote.json`), sır taraması ve `auto_context` havuzunun `daily/` dışlaması aynı koddan geçer.
+
+`max_input_chars` gönderilen Google gövdesine uygulanır. `input` alanı JSON içinde JSON metni olduğu için tırnak ve ters eğik çizgiler iki kez kaçışlanır; aynı istek Google'da Jev gövdesinden uzun olabilir. Sınıra sığmayan istek gönderilmez (`budget_exceeded`); `context --jev` havuzu paketlere bu uzunluğa göre bölünür. Sayaç kaydındaki `input_tokens` Gemini'nin `total_input_tokens` değeridir.
 
 ### Google modeli ve kalibrasyon
 
@@ -540,17 +542,30 @@ Gemini cevabı modeli bildirmez (`reported_model` boş kalır). Bu yüzden OpenR
 | `('google', 'gemini-decision-1')` | 0,20 | 0,40 | 0,60 | 0,80 |
 | `('google', 'gemini-decision-2')` | 0,30 | 0,40 | 0,70 | 0,80 |
 
-`gemini-decision-2` olasılıkları uçlara daha çok yayar; v1 eşikleri ona taşınmaz, bu yüzden iki satır ayrıdır. Başka bir ad (`gemini-decision-3`, `gemini-decision-1-preview` gibi) ölçülmemiş sayılır ve OpenRouter'daki ölçülmemiş model gibi bütün yollarda gölge olarak işlenir: danışman sonucu `mode: "shadow"`, `calibration: "unverified_for_model"`, `diagnostics` içinde `model_unverified` taşır; `auto_context` bağlamı değiştirmez. `jev status` ayardaki modele göre `calibration: "measured"` ya da `"jev_thresholds_unverified_for_google"` ve `auto_context_applied` döndürür.
+`gemini-decision-2` olasılıkları uçlara daha çok yayar; v1 eşikleri ona taşınmaz, bu yüzden iki satır ayrıdır. Başka bir ad (`gemini-decision-3`, `gemini-decision-1-preview` gibi) ölçülmemiş sayılır ve OpenRouter'daki ölçülmemiş model gibi bütün yollarda gölge olarak işlenir: danışman sonucu `mode: "shadow"`, `calibration: "unverified_for_model"`, `diagnostics` içinde `model_unverified` taşır; `auto_context` bağlamı değiştirmez. Kural önbellekten okunan cevaba ve paketlere bölünen `context --jev` havuzuna da uygulanır. `jev status` ayardaki modele göre `calibration: "measured"` ya da `"jev_thresholds_unverified_for_google"` ve `auto_context_applied` döndürür. `auto_context_applied` OpenRouter'daki anlamını taşır: bu modelin puanlarının bağlamı değiştirebileceğini söyler. Puanlar yalnız `mode: "on"` ve `auto_context` açıkken uygulanır; gölge modda `auto_context_applied: true` görünse de hiçbir şey uygulanmaz (`mode` ve `features` alanlarına bakın).
 
-Sınır: Google aynı adın arkasındaki modeli sessizce değiştirirse bunu cevaptan anlamak mümkün değildir. Yeni bir kurulumda ya da Google'ın model duyurusundan sonra önce `shadow` ile kayıtlara bakın.
+Gemini cevabında `model` alanı yoktur. İleride gelirse ayardaki adla (`gemini-decision-2` ya da `models/gemini-decision-2`) aynı olmalıdır; başka bir ad gelirse cevap atılır (`answers_invalid`, `answer_issue: "model_mismatch"`), yerel sonuç kullanılır, sonuç ve önbelleğe yazılmaz. Böylece puanlar yanlış modelin eşik satırıyla okunmaz.
+
+Sınır: Google aynı adın arkasındaki modeli sessizce değiştirirse bunu cevaptan anlamak mümkün değildir. Yeni bir kurulumda ya da Google'ın model duyurusundan sonra önce `shadow` ile kayıtlara bakın. Kayıttaki `configured_model` iki modeli aynı `jev-calls.jsonl` dosyasında ayırmaya yarar.
 
 ### Google ölçümü
 
 Veri: herkese açık sentetik küme [Pirkn/beyin-retrieval-eval](https://github.com/Pirkn/beyin-retrieval-eval) (`paraphrase_v2_dev`, `paraphrase_v2_holdout`, `controls_v2_dev`, `controls_v2_holdout`; 95 Türkçe bilgi notu, aynı klasörden kardeş not çeldiricileri, günlük, ajan ve yakın konu kontrolleri), dev'de ayrıca 12 selamlaşma ve 18 sentetik `answer_check` iddiası, depodaki `tests/fixtures/v3/decision_quality.json` (23 istek) ve `jev-memory` için 12 sentetik `memory_assessment` vakası. İstekleri motorun kendi istemcisi (`beyin_v3_jev_client.evaluate`, `shadow`) kurdu ve doğruladı. Eşikler yalnız dev'de seçildi, holdout'a değiştirilmeden uygulandı. v1 2026-12-11'de ölçüldü; 2026-12-16'da aynı isteklerle yeniden koşuldu ve aynı sayıları verdi (aynı token, aynı uç değerler). v2 aynı gün aynı isteklerle ölçüldü.
 
+Bir modelin tam koşusu 285 istektir:
+
+| Küme | İstek | İçerik |
+| --- | ---: | --- |
+| dev | 132 | 102 `auto_context` (58 gerçek soru, 44 kontrol: selam, günlük, ajan, yakın konu), 29 `retrieval`, 18 iddialı tek `answer_check` isteği |
+| holdout | 118 | 89 `auto_context` (58 gerçek soru, 31 kontrol), 29 `retrieval` |
+| fixture | 23 | 15 `auto_context`, 8 `retrieval` (`decision_quality.json`) |
+| `memory_assessment` | 12 | 12 sentetik vaka, 27 karar (destek, bağlılık, tür ve önceki kayıt ilişkileri) |
+
+İlk üç küme 273 istek eder; `memory_assessment` vakaları ayrı sayılır. Aşağıdaki "45 karar" 18 `answer_check` iddiası ile 27 `memory_assessment` kararıdır. `context --jev` satırı üç kümenin `retrieval` kartlarıdır: 29 + 29 + 7 hedef (65), 203 + 203 + 57 diğer (463).
+
 | Ölçüt | `gemini-decision-1` | `gemini-decision-2` |
 | --- | ---: | ---: |
-| İstek, dev / holdout / fixture | 132 / 118 / 23, bozulma 0 | 132 / 118 / 23, bozulma 0 |
+| İstek, dev / holdout / fixture / `memory_assessment` | 132 / 118 / 23 / 12, bozulma 0 | 132 / 118 / 23 / 12, bozulma 0 |
 | Konu kapısı, holdout gerçek sorular (58) | 58/58 | 58/58 |
 | Konu kapısı, holdout günlük / ajan kontrolleri (11 + 11) | 0 / 0 | 0 / 0 |
 | `auto_context` holdout hedef, tutma / kurtarma (58) | 58 / 58 | 58 / 58 |
@@ -566,15 +581,25 @@ Seçim gerekçesi (v2): gerçek konuların en düşük konu puanı 0,35 (dev) / 
 
 `context --jev` kesimi (`score >= 1,0`) kodda sabittir ve bu değişiklikte değişmedi. v2'de hedeflerin 3/65'i bu kesimin altında kalıyor (v1'de 1/65), buna karşılık konu dışı kart 60'tan 2'ye iniyor.
 
-Sınırlar: tek küme, sentetik, Türkçe; v2 için tek koşu. v2'nin ilk koşusunda 281 isteğin 31'i `http_rate_limited` (429) döndü; o koşu atıldı, v2 tek başına yeniden koşuldu ve hata vermedi. 429 yerel sonuca düşer, yanlış puan üretmez. Kendi notlarınızda önce `shadow` ile sayaçlara bakın.
+Sınırlar: tek küme, sentetik, Türkçe; v2 için tek geçerli koşu. v2'nin iki modelin art arda koşulduğu ikinci turunda 285 isteğin 31'i (dev 12, holdout 19) `http_rate_limited` (429) döndü; o koşu atıldı, v2 tek başına yeniden koşuldu ve hata vermedi (tablodaki sayılar bu koşudan). 429 yerel sonuca düşer, yanlış puan üretmez. Kendi notlarınızda önce `shadow` ile sayaçlara bakın.
+
+Yeniden üretme: istekleri `beyin_v3_jev_client.evaluate` ile `shadow` modda kuran ölçüm betiği ve arındırılmış ham puanlar bu depoda değil; ölçüm kodu, Google sağlayıcısının bu değişiklikteki istek biçimiyle aynıdır (`google_wire`). Eşik aday tablosu ham puanlardan ağsız yeniden hesaplanabilir.
 
 ### Google ücreti
 
-Çağrılar kullanıcının Gemini API hesabına yazılır (varsa Google'ın geliştirici kredisinden düşer). Cevapta ücret alanı yoktur; kayıtta yalnız token sayıları durur. Ölçümde dev kümesinin istekleri ortalama yaklaşık 2.400 girdi token'ı tuttu (iki modelde de). `jev status --check` Google'ı yoklamaz; `doctor` ağa çıkmaz.
+Çağrılar kullanıcının Gemini API projesinin kotasına ve faturasına yazılır; ücret ve veri saklama koşulları Google'ındır, bu değişiklik onları garanti etmez. Cevapta ücret alanı yoktur; kayıtta yalnız token sayıları durur. Ölçümde dev kümesinin istekleri ortalama yaklaşık 2.400 girdi token'ı tuttu (iki modelde de). `jev status --check` Google'ı yoklamaz; `doctor` ağa çıkmaz.
 
 ### Google geri alma
 
-`google` bloğunu tanımayan önceki sürümler dosyayı geçersiz sayar ve danışmanı kapatır (`config_invalid`, `mode: "off"`, ağ çağrısı yok). Eski sürümde Jev'i yeniden açmak için bloğu silin. `jev on --provider typesafe` bloğu saklar.
+`google` bloğunu tanımayan önceki sürümler komutla yazılmış dosyayı geçersiz sayar ve danışmanı kapatır (`config_invalid`, `mode: "off"`, ağ çağrısı yok). Bu güvenli durumdur; hiçbir şey yapmanız gerekmez.
+
+Önceki sürümde Jev'i yeniden açmak istiyorsanız sıra önemlidir:
+
+1. Geri almadan önce bu sürümde `jev off` ya da `jev on --provider typesafe` çalıştırın. İkisi de bloğu saklar; önceki sürüm danışmanı kapalı tutar.
+2. Geri alın.
+3. Ancak sağlayıcı artık `google` değilse `google` bloğunu `jev.json`'dan silin.
+
+**Yalnız bloğu silip `"provider": "google"` satırını bırakmayın.** Önceki sürümler bilinmeyen sağlayıcı adını `typesafe` gibi okur: `TYPESAFE_API_KEY` tanımlıysa notlar seçmediğiniz TypeSafe'e gider. Bu sürüm bloksuz `google` ayarını reddeder, ama önceki sürüm bu korumayı içermez. Geri almadan sonra 1. adımı atladıysanız bloğu ve `"provider": "google"` satırını birlikte silin.
 
 ## Yerel Laya arka ucu (isteğe bağlı)
 

@@ -55,7 +55,8 @@ PROVIDERS = ('typesafe', 'vercel', 'laya', 'openrouter', 'google')
 # their scores; any other model runs as shadow (_google_calibration). Chosen only with
 # `jev ... --provider google`; GEMINI_API_KEY is read only for that provider. The endpoint is fixed:
 # base_url and TYPESAFE_BASE_URL never redirect it. Its model lives in a `google` block so a
-# release that predates it rejects the file after a rollback (advisor off).
+# release that predates it rejects the file after a rollback (advisor off); a `google` provider
+# without the block is refused here too (_validated).
 GOOGLE_ENDPOINT = 'https://generativelanguage.googleapis.com/v1beta/decisions'
 # The default for new google setups; both measured models have a row (docs/v3/JEV.md, Google).
 GOOGLE_DEFAULTS = dict(model='gemini-decision-2')
@@ -259,7 +260,7 @@ def packages(vault, query, candidates, *, facets=None, purpose='retrieval', limi
         return [candidates]
     def fits(part):
         if len(part)>config['max_candidates'] or len(part)*len(facets)>config['max_questions']: return False
-        return len(json.dumps(_score_body(config,query,part,facets,purpose)[0],ensure_ascii=False))<=config['max_input_chars']
+        return request_chars(config['provider'],_score_body(config,query,part,facets,purpose)[0])<=config['max_input_chars']
     if not candidates or fits(candidates): return [candidates]
     result=[]; start=0
     while start<len(candidates):
@@ -365,8 +366,13 @@ def _validated(config):
         config['laya'] = laya.validate(config.get('laya', {}))
     if 'openrouter' in config or config['provider'] == 'openrouter':
         config['openrouter'] = openrouter_block(config.get('openrouter', {}))
-    if 'google' in config or config['provider'] == 'google':
-        config['google'] = google_block(config.get('google', {}))
+    if config['provider'] == 'google' and 'google' not in config:
+        # set_mode always writes the block. A hand-written file without it would be read by an
+        # older release as typesafe (unknown provider names are), sending notes to TypeSafe after a
+        # rollback, so this release refuses it too instead of filling in the default model.
+        raise ValueError('config_invalid')
+    if 'google' in config:
+        config['google'] = google_block(config['google'])
     return config
 
 
@@ -383,6 +389,24 @@ def google_block(block):
 def google_wire(body):
     """Jev's body in the Gemini Decisions API shape: the state as JSON text in `input`."""
     return dict(model=body['model'], input=json.dumps(body['state'], ensure_ascii=False), questions=body['questions'])
+
+
+def request_chars(provider, body):
+    """The characters max_input_chars bounds: the body as it is sent.
+
+    Google's body carries the state as JSON text inside JSON, so quotes and backslashes in notes
+    are escaped twice and the request can be far longer than Jev's body. Other providers keep
+    the count they always had.
+    """
+    return len(json.dumps(google_wire(body) if provider == 'google' else body, ensure_ascii=False))
+
+
+def _google_model(reported, configured):
+    """Gemini's answer names no model. One that does must name the configured model (bare or as
+    `models/<name>`): the thresholds are chosen by that name, so an answer from another model is
+    discarded (local result), and an unexpected value is never kept in the result or the cache."""
+    if reported is not None and reported not in (configured, 'models/' + configured):
+        raise _AnswerInvalid('model_mismatch')
 
 
 def openrouter_block(block):
@@ -689,9 +713,11 @@ def evaluate(vault, query, candidates, *, source_versions=None, scope='user', fa
     result=dict(mode='off',scores={},facet_scores={},relations={},diagnostics=[],degraded=False,cache_hit=False,
                 usage={},latency_ms=0,request_hash=None,reported_model=None,network_requests=0,http_requests=0,
                 confidence_provenance={'present':0,'missing':0,'used_for_selection':False})
-    provider=None; sent=None
+    provider=None; sent=None; configured=None
     try:
         config=load_config(vault); result['mode']=config['mode']; provider=config['provider']
+        # Gemini's answer names no model, so its log rows carry the validated configured one.
+        if provider=='google': configured=config['model']
         if provider=='openrouter': result['reported_provider']=None
         policy = inspect_config(vault)
         if not isinstance(purpose,str) or purpose not in PURPOSES: raise ValueError('purpose_invalid')
@@ -742,7 +768,7 @@ def evaluate(vault, query, candidates, *, source_versions=None, scope='user', fa
                 for key,score in scores.items():
                     j,ident=question_map[key]; result['facet_scores'][j][ident]=score
                 result['scores']={ident:max(result['facet_scores'][j][ident] for j in range(len(facets))) for ident in ids}
-        if len(json.dumps(body,ensure_ascii=False))>config['max_input_chars']: raise ValueError('budget_exceeded')
+        if request_chars(provider,body)>config['max_input_chars']: raise ValueError('budget_exceeded')
         laya=None
         if provider=='laya':
             import beyin_v3_laya as laya
@@ -783,6 +809,7 @@ def evaluate(vault, query, candidates, *, source_versions=None, scope='user', fa
                     assign(validate(cached['response'],provider=='openrouter',None))
                     if provider=='openrouter': result['reported_provider']=OPENROUTER_PROVIDER
                     reported=cached.get('reported_model')
+                    if provider=='google': _google_model(reported,config['model'])
                     if isinstance(reported,str) and re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}',reported): result['reported_model']=reported
                     provenance=cached.get('confidence_provenance',{})
                     if isinstance(provenance,dict) and all(type(provenance.get(k)) is int and 0<=provenance[k]<=len(question_map) for k in ('present','missing')):
@@ -847,6 +874,7 @@ def evaluate(vault, query, candidates, *, source_versions=None, scope='user', fa
         if provider=='openrouter':
             _openrouter_model(raw.get('model'),config['model'])
             _openrouter_provider(raw.get('provider'))
+        if provider=='google': _google_model(raw.get('model'),config['model'])
         result['quantized_probability_count']=len(quantized)
         if quantized: result['diagnostics'].append('quantized_probability')
         assign(validated)
@@ -905,6 +933,8 @@ def evaluate(vault, query, candidates, *, source_versions=None, scope='user', fa
             # Which model answered (an alias can move) and what it cost; other providers' rows are unchanged.
             if provider=='openrouter': row.update(cost=result['usage'].get('cost'),reported_model=result['reported_model'],
                                                   reported_provider=result.get('reported_provider'))
+            # Google: the model its thresholds were chosen by, so v1 and v2 rows can be told apart.
+            if provider=='google': row['configured_model']=configured
             log_event(vault,row)
     return result
 
@@ -916,12 +946,12 @@ def log_event(vault, row):
     """Counters for doctor and calibration. Never request text, answers or credentials."""
     allowed = {'purpose', 'mode', 'provider', 'cache_hit', 'degraded', 'code', 'latency_ms', 'input_tokens',
                'network_requests', 'http_requests', 'event', 'strict', 'loose', 'dropped', 'rescued', 'gate_passed', 'outcome',
-               'cost', 'reported_model', 'reported_provider'}
+               'cost', 'reported_model', 'reported_provider', 'configured_model'}
     row = {k: v for k, v in row.items() if k in allowed and (
         v is None or type(v) is bool or (type(v) in (int, float) and math.isfinite(v) and 0 <= v <= 1e12) or
         (isinstance(v, str) and re.fullmatch(r'[a-z_]{1,64}', v)) or
         # The provider's model identifier (e.g. typesafe/jev-1.14-20261014), the same bound evaluate applies.
-        (k == 'reported_model' and isinstance(v, str) and re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}', v)) or
+        (k in ('reported_model', 'configured_model') and isinstance(v, str) and re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}', v)) or
         # The name OpenRouter reports for the serving company (e.g. TypeSafe), same bound as evaluate.
         (k == 'reported_provider' and isinstance(v, str) and PROVIDER_NAME.fullmatch(v)))}
     try:
@@ -1018,6 +1048,8 @@ def status(vault):
                       auto_context_applied=calibration!='jev_thresholds_unverified_for_openrouter')
     if provider=='google':
         # Gemini's answer names no model, so the configured one decides before any call.
+        # auto_context_applied means what it means for openrouter: this model's scores may change
+        # the context. They do only in mode `on` with auto_context enabled (mode, features).
         model=info['model']
         measured=thresholds('google',model)['verified']
         result.update(google=dict(model=model,endpoint=GOOGLE_ENDPOINT,
