@@ -105,6 +105,17 @@ def google_calibration_lines(result):
             'degistirmez. Olculen modeller: ' + measured + '.']
 
 
+def openai_calibration_lines(result):
+    """OpenAI Decisions: no model is measured yet, so its scores never change results (jev status)."""
+    block = result.get('openai') or {}
+    model = ascii_text(block.get('model'))
+    measured = ', '.join(ascii_text(m) for m in block.get('measured_models') or []) or 'yok'
+    if result.get('calibration') == 'checked_per_answer':
+        return ['OpenAI (Decisions): puanlar yalniz olculen modelin (' + measured + ') cevaplarinda sonucu degistirir.']
+    return ['OpenAI modeli ' + model + ' olculmedi: puanlari jev on iken de golge moddaki gibi yalniz kaydedilir, '
+            'sonuclari degistirmez. Olculen modeller: ' + measured + '.']
+
+
 def missing_policy_paths(policy):
     """A mistyped .beyin-remote.json entry matches nothing; say so in the human line too."""
     missing = len(policy.get('missing_folders') or []) + len(policy.get('missing_files') or [])
@@ -137,6 +148,8 @@ def jev_lines(result):
         lines += openrouter_calibration_lines(result)
     if result.get('provider') == 'google' and result.get('mode', 'off') != 'off':
         lines += google_calibration_lines(result)
+    if result.get('provider') == 'openai' and result.get('mode', 'off') != 'off':
+        lines += openai_calibration_lines(result)
     policy = result.get('remote_policy') or {}
     if policy.get('status') == 'error':
         lines.append('Uzak paylasim kurali (.beyin-remote.json) gecersiz: ' + ascii_text(policy.get('error')) +
@@ -1143,6 +1156,10 @@ def human_result(result, command, installed_version=None):
             lines += ['Saglayici: google (Gemini Decisions API, v1beta; model ' +
                       ascii_text(result.get('google', {}).get('model')) + ')',
                       'Anahtar (GEMINI_API_KEY): ' + ('var' if result.get('key_present') else 'yok')]
+        elif provider == 'openai':
+            lines += ['Saglayici: openai (OpenAI Decisions API; model ' +
+                      ascii_text(result.get('openai', {}).get('model')) + ')',
+                      'Anahtar (OPENAI_API_KEY): ' + ('var' if result.get('key_present') else 'yok')]
         else:
             lines.append('Anahtar: ' + ('var' if result.get('key_present') else 'yok'))
         lines += ['Acil kapatma: ' + ('acik' if result.get('kill_switch') else 'kapali') +
@@ -1472,7 +1489,7 @@ def human_result(result, command, installed_version=None):
             lines.append('Akıllı bağlam desteği (Jev): kapalı (ek işlem gerekmiyor).')
         else:
             lines.append('Akıllı bağlam desteği (Jev): ' + _doctor_jev_mode(jev['mode'], jev.get('provider')) +
-                         (', sağlayıcı: ' + plain_text(jev['provider']) + ' (' if jev.get('provider') in ('laya', 'openrouter', 'google')
+                         (', sağlayıcı: ' + plain_text(jev['provider']) + ' (' if jev.get('provider') in ('laya', 'openrouter', 'google', 'openai')
                           else ' (') + 'otomatik bağlam: ' +
                          ('açık' if jev.get('automatic_model_calls') else 'kapalı') + '), son 24 saat ' +
                          str(jev.get('last_24h', {}).get('calls', 0)) + ' çağrı')

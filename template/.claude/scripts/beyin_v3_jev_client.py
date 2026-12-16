@@ -47,7 +47,7 @@ DEFAULTS = dict(mode='off', model='jev-1.13.0', provider='typesafe',
 # Explicit commands are on once a mode is set; the per-turn hook path never is by default.
 FEATURES = ('context', 'review', 'answer', 'auto_context')
 # Providers the jev command can select. A hand-written other value still behaves like typesafe.
-PROVIDERS = ('typesafe', 'vercel', 'laya', 'openrouter', 'google')
+PROVIDERS = ('typesafe', 'vercel', 'laya', 'openrouter', 'google', 'openai')
 # Gemini's Decisions API (gemini-decision-1, gemini-decision-2) answers the same typed questions
 # (noul, score with a criteria list, choice with a criteria object) but takes no `state` object:
 # Jev's state goes as JSON text in `input`, the questions unchanged (live, 2026-12-11, synthetic
@@ -61,6 +61,22 @@ GOOGLE_ENDPOINT = 'https://generativelanguage.googleapis.com/v1beta/decisions'
 GOOGLE_DEFAULTS = dict(model='gemini-decision-2')
 # scripts/beyin_v3.py mirrors this pattern for argument parsing (tests pin both).
 GOOGLE_MODEL = re.compile(r'gemini-decision-[0-9]{1,3}(?:-[0-9a-z]{1,32})?')
+# OpenAI's Decisions API (POST /v1/decisions, gpt-6-luna) asks the same three kinds of question
+# under other names: noul is `predicate`, score is `score` with ordered `levels`, choice is `choice`
+# with `choices`. Questions are a named list, answers come back as a list matched by `name`, and
+# state goes as JSON text in `input` like Google (openai_wire, _openai_answers). The answer names
+# the model, so thresholds are keyed by the reported model, like OpenRouter. No OpenAI model has a
+# measured row yet: every model's `on` runs as shadow (_openai_calibration). Chosen only with
+# `jev ... --provider openai`; OPENAI_API_KEY is read only for that provider. The endpoint is
+# fixed: base_url and TYPESAFE_BASE_URL never redirect it. Its model lives in an `openai` block so
+# a release that predates it rejects the file after a rollback (advisor off).
+OPENAI_ENDPOINT = 'https://api.openai.com/v1/decisions'
+OPENAI_DEFAULTS = dict(model='gpt-6-luna')
+# The Luna family, with an optional dated snapshot (gpt-6-luna-2026-09-29). scripts/beyin_v3.py
+# mirrors this pattern for argument parsing (tests pin both).
+OPENAI_MODEL = re.compile(r'gpt-[0-9]{1,2}(?:\.[0-9]{1,2})?-luna(?:-[0-9]{4}-[0-9]{2}-[0-9]{2})?')
+# Jev question type -> OpenAI question (and answer) type.
+OPENAI_TYPES = dict(noul='predicate', score='score', choice='choice')
 # OpenRouter's Decisions API takes Jev's own {model, state, questions} body and returns the same
 # typed answers, so the request is sent unchanged apart from the endpoint pin (OPENROUTER_PIN). The endpoint is fixed: base_url and
 # TYPESAFE_BASE_URL never redirect it. Its model lives in an `openrouter` block, like Laya's, so
@@ -99,7 +115,8 @@ OPENROUTER_MODEL = re.compile(r'~typesafe/jev-latest|typesafe/jev-[0-9]{1,3}\.[0
 
 def key_variable(provider):
     """The variable a provider's key is read from. Status names it, never its value."""
-    return dict(openrouter='OPENROUTER_API_KEY', laya='LAYA_API_KEY', google='GEMINI_API_KEY').get(provider, 'TYPESAFE_API_KEY')
+    return dict(openrouter='OPENROUTER_API_KEY', laya='LAYA_API_KEY', google='GEMINI_API_KEY',
+                openai='OPENAI_API_KEY').get(provider, 'TYPESAFE_API_KEY')
 
 
 def can_reach_measured(model):
@@ -131,6 +148,8 @@ FEATURE_OF = dict(retrieval='context', memory_review='review', evidence_review='
 # same numbers on 2026-12-16; gemini-decision-2 on 2026-12-16; synthetic Turkish dev sets, holdout
 # unchanged; docs/v3/JEV.md, Google). v2 spreads probabilities further, so v1's row does not carry
 # over. Any other Gemini model is unverified and evaluate() reads its `on` as `shadow`.
+# OpenAI has no row: nothing was measured, so every OpenAI answer is unverified (shadow). A row
+# keyed by the model the answer reports is added only from a measurement (docs/v3/JEV.md, OpenAI).
 THRESHOLDS = {
     ('typesafe', '*'): dict(gate=0.25, keep=0.4, rescue=0.6, confidence=0.8, verified=True),
     ('laya', 'multilingual'): dict(gate=0.25, keep=0.4, rescue=0.6, confidence=0.8, verified=False),
@@ -142,9 +161,9 @@ THRESHOLDS = {
 
 
 def thresholds(provider, model):
-    """For openrouter, `model` is the model a response reported (None before any answer); for
-    google it is the configured model."""
-    if provider in ('laya', 'openrouter', 'google'):
+    """For openrouter and openai, `model` is the model a response reported (None before any
+    answer); for google it is the configured model."""
+    if provider in ('laya', 'openrouter', 'google', 'openai'):
         return THRESHOLDS.get((provider, model), dict(THRESHOLDS[('typesafe', '*')], verified=False))
     return THRESHOLDS[('typesafe', '*')]
 
@@ -317,7 +336,7 @@ def _supplied(vault):
     if path.is_symlink() or path.stat().st_size > 16000: raise ValueError('config_invalid')
     try: supplied = json.loads(path.read_text(encoding='utf-8'))
     except (json.JSONDecodeError, UnicodeDecodeError): raise ValueError('config_invalid') from None
-    if not isinstance(supplied, dict) or set(supplied) - set(DEFAULTS) - {'env_file', 'laya', 'openrouter', 'google'}:
+    if not isinstance(supplied, dict) or set(supplied) - set(DEFAULTS) - {'env_file', 'laya', 'openrouter', 'google', 'openai'}:
         raise ValueError('config_invalid')
     return supplied
 
@@ -336,6 +355,9 @@ def load_config(vault, kill=None):
     if config['provider'] == 'google':
         # Only the model comes from the block; the endpoint is fixed (GOOGLE_ENDPOINT).
         config['model'] = config['google']['model']
+    if config['provider'] == 'openai':
+        # Only the model comes from the block; the endpoint is fixed (OPENAI_ENDPOINT).
+        config['model'] = config['openai']['model']
     if config['provider'] in SHADOW_ONLY and config['mode'] == 'on':
         # A hand-edited `on` never applies a shadow-only provider's scores; status shows why.
         config['mode'] = 'shadow'
@@ -367,6 +389,8 @@ def _validated(config):
         config['openrouter'] = openrouter_block(config.get('openrouter', {}))
     if 'google' in config or config['provider'] == 'google':
         config['google'] = google_block(config.get('google', {}))
+    if 'openai' in config or config['provider'] == 'openai':
+        config['openai'] = openai_block(config.get('openai', {}))
     return config
 
 
@@ -383,6 +407,87 @@ def google_block(block):
 def google_wire(body):
     """Jev's body in the Gemini Decisions API shape: the state as JSON text in `input`."""
     return dict(model=body['model'], input=json.dumps(body['state'], ensure_ascii=False), questions=body['questions'])
+
+
+def openai_block(block):
+    """The `openai` block of jev.json, with defaults applied. Any unknown key is invalid."""
+    if not isinstance(block, dict) or set(block) - set(OPENAI_DEFAULTS):
+        raise ValueError('config_invalid')
+    block = dict(OPENAI_DEFAULTS, **block)
+    if not isinstance(block['model'], str) or not OPENAI_MODEL.fullmatch(block['model']):
+        raise ValueError('config_invalid')
+    return block
+
+
+def openai_wire(body):
+    """Jev's body in the OpenAI Decisions API shape: the state as JSON text in `input`, the
+    questions as a named list in Jev's order, criteria as index-labelled `levels` or `choices`."""
+    questions = []
+    for name, question in body['questions'].items():
+        kind = OPENAI_TYPES.get(question.get('type'))
+        if kind is None:
+            raise ValueError('payload_invalid')
+        item = dict(type=kind, name=name, instructions=question['instructions'])
+        if kind == 'score':
+            item['levels'] = [dict(label=str(i), description=text) for i, text in enumerate(question['criteria'])]
+        elif kind == 'choice':
+            item['choices'] = [dict(value=value, description=text) for value, text in question['criteria'].items()]
+        questions.append(item)
+    return dict(model=body['model'], input=json.dumps(body['state'], ensure_ascii=False), questions=questions)
+
+
+def _openai_answers(raw):
+    """OpenAI's answer list as Jev's answer object, so the same validators and cache apply.
+
+    Only the shape changes here; keys, ranges and sums are checked by _nouls, _scores and
+    _choices afterwards. A refusal drops the whole answer (local result), as with OpenRouter.
+    """
+    answers = raw.get('answers') if isinstance(raw, dict) else None
+    if not isinstance(answers, list):
+        raise _AnswerInvalid('answers_not_list')
+    result = {}
+    for answer in answers:
+        if not isinstance(answer, dict):
+            raise _AnswerInvalid('answer_type')
+        name, kind = answer.get('name'), answer.get('type')
+        if not isinstance(name, str) or name in result:
+            raise _AnswerInvalid('answer_keys_mismatch')
+        if kind == 'refusal':
+            raise _AnswerInvalid('answer_refusal')
+        if kind == 'predicate':
+            result[name] = dict(type='noul', noul=answer.get('probability'))
+            continue
+        if kind not in ('score', 'choice'):
+            raise _AnswerInvalid('answer_type')
+        rows = answer.get('probabilities')
+        if not isinstance(rows, list):
+            raise _AnswerInvalid('probability_shape')
+        distribution = {}
+        for row in rows:
+            value = row.get('value') if isinstance(row, dict) else None
+            # Levels were sent labelled by index: a score row names its level twice, identically.
+            if kind == 'score' and (type(value) is not int or row.get('label') != str(value)):
+                raise _AnswerInvalid('probability_keys')
+            if kind == 'choice' and not isinstance(value, str):
+                raise _AnswerInvalid('probability_keys')
+            if str(value) in distribution:
+                raise _AnswerInvalid('probability_keys')
+            distribution[str(value)] = row.get('probability')
+        result[name] = dict({k: answer[k] for k in ('score', 'choice', 'confidence') if k in answer},
+                            type=kind, probabilities=distribution)
+    return dict(raw, answers=result)
+
+
+def _openai_model(reported, configured):
+    """An answer that names a model must name the configured one or a dated snapshot of it.
+
+    An answer without a model keeps reported_model None, which no THRESHOLDS row matches: its
+    scores are logged like shadow and never applied (_openai_calibration).
+    """
+    if reported is None:
+        return
+    if not isinstance(reported, str) or (reported != configured and not reported.startswith(configured + '-')):
+        raise _AnswerInvalid('model_mismatch')
 
 
 def openrouter_block(block):
@@ -449,12 +554,27 @@ def _google_calibration(result, model):
         result['diagnostics'].append('model_unverified')
 
 
+def _openai_calibration(result):
+    """Like _openrouter_calibration: the answer names its model, and only a model with its own
+    measured row applies its scores. No OpenAI row exists yet, so every `on` reads as `shadow`."""
+    if thresholds('openai', result['reported_model'])['verified']:
+        result['calibration'] = 'measured'
+        return
+    result['calibration'] = 'unverified_for_model'
+    if result['mode'] == 'on':
+        result['mode'] = 'shadow'
+        result['confidence_provenance']['used_for_selection'] = False
+        result['diagnostics'].append('model_unverified')
+
+
 def _environment(config):
     names = ('TYPESAFE_API_KEY','TYPESAFE_BASE_URL','LAYA_API_KEY')
     # OPENROUTER_API_KEY is read only for the provider the user saved; its presence chooses nothing.
     if config.get('provider') == 'openrouter': names += ('OPENROUTER_API_KEY',)
     # The same for GEMINI_API_KEY: read only when google is the saved provider.
     if config.get('provider') == 'google': names += ('GEMINI_API_KEY',)
+    # And OPENAI_API_KEY only when openai is the saved provider.
+    if config.get('provider') == 'openai': names += ('OPENAI_API_KEY',)
     values = {}
     if config.get('env_file'):
         path = Path(config['env_file'])
@@ -754,6 +874,7 @@ def evaluate(vault, query, candidates, *, source_versions=None, scope='user', fa
         if laya: endpoint=laya.endpoint(config['base_url'])
         elif provider=='openrouter': endpoint=OPENROUTER_ENDPOINT
         elif provider=='google': endpoint=GOOGLE_ENDPOINT
+        elif provider=='openai': endpoint=OPENAI_ENDPOINT
         else: endpoint=_endpoint(env.get('TYPESAFE_BASE_URL',config['base_url']))
         fingerprint=dict(body=body,scope=scope,sources=source_versions or {},endpoint=endpoint,
                          provider=config['provider'],rubric_version=config['rubric_version'],purpose=purpose,purpose_version=MEMORY_VERSION if purpose=='memory_assessment' else 3 if purpose=='answer_check' else 1,policy=policy.get('policy_revision'),probability_adapter=2,schema=3)
@@ -764,6 +885,8 @@ def evaluate(vault, query, candidates, *, source_versions=None, scope='user', fa
             wire=dict(body,provider=openrouter_routing()); fingerprint['routing']=wire['provider']
         if provider=='google':
             wire=google_wire(body); fingerprint['wire']='google_input_json'
+        if provider=='openai':
+            wire=openai_wire(body); fingerprint['wire']='openai_named_questions'
         origin='laya_max_probability' if laya else 'provider_response_unverified'
         digest=hashlib.sha256(json.dumps(fingerprint,sort_keys=True,ensure_ascii=False).encode()).hexdigest()
         result['request_hash']=digest
@@ -793,6 +916,7 @@ def evaluate(vault, query, candidates, *, source_versions=None, scope='user', fa
                         if count: result['diagnostics'].append('quantized_probability')
                     if provider=='openrouter': _openrouter_calibration(result)
                     if provider=='google': _google_calibration(result,config['model'])
+                    if provider=='openai': _openai_calibration(result)
                     if inspect_config(vault) != policy: raise ValueError('configuration_changed')
                     result['cache_hit']=True
                     return result
@@ -841,12 +965,15 @@ def evaluate(vault, query, candidates, *, source_versions=None, scope='user', fa
             if isinstance(reported_provider,str) and PROVIDER_NAME.fullmatch(reported_provider):
                 result['reported_provider']=reported_provider
             _openrouter_refusal(raw)
+        if provider=='openai':
+            raw=_openai_answers(raw)
         quantized = []
         # Vercel and OpenRouter round probabilities to two decimals; only feasible roundings pass.
         validated=validate(raw,config['provider'] in ('vercel','openrouter'),quantized)
         if provider=='openrouter':
             _openrouter_model(raw.get('model'),config['model'])
             _openrouter_provider(raw.get('provider'))
+        if provider=='openai': _openai_model(raw.get('model'),config['model'])
         result['quantized_probability_count']=len(quantized)
         if quantized: result['diagnostics'].append('quantized_probability')
         assign(validated)
@@ -860,6 +987,7 @@ def evaluate(vault, query, candidates, *, source_versions=None, scope='user', fa
             used_for_selection=purpose in ('answer_check', 'memory_assessment') and config['mode']=='on',origin=origin)
         if provider=='openrouter': _openrouter_calibration(result)
         if provider=='google': _google_calibration(result,config['model'])
+        if provider=='openai': _openai_calibration(result)
         if path:
             try:
                 # Store only validated score output: no prompts, credentials or raw provider metadata.
@@ -905,6 +1033,7 @@ def evaluate(vault, query, candidates, *, source_versions=None, scope='user', fa
             # Which model answered (an alias can move) and what it cost; other providers' rows are unchanged.
             if provider=='openrouter': row.update(cost=result['usage'].get('cost'),reported_model=result['reported_model'],
                                                   reported_provider=result.get('reported_provider'))
+            if provider=='openai': row.update(reported_model=result['reported_model'])
             log_event(vault,row)
     return result
 
@@ -1025,6 +1154,16 @@ def status(vault):
                       key_variable=key_variable(provider),
                       calibration='measured' if measured else 'jev_thresholds_unverified_for_google',
                       auto_context_applied=measured)
+    if provider=='openai':
+        # The answer names its model and decides per answer; before any call the configured model
+        # tells whether a measured row could apply. None exists yet: everything is shadow.
+        model=info['model']
+        measured_models=sorted(m for (p,m),row in THRESHOLDS.items() if p=='openai' and row['verified'])
+        measured=model in measured_models
+        result.update(openai=dict(model=model,endpoint=OPENAI_ENDPOINT,measured_models=measured_models),
+                      key_variable=key_variable(provider),
+                      calibration='checked_per_answer' if measured else 'jev_thresholds_unverified_for_openai',
+                      auto_context_applied=measured)
     return result
 
 
@@ -1054,6 +1193,7 @@ def set_mode(vault, mode=None, enable=(), disable=(), provider=None, laya=None):
     `laya` carries the --base-url/--model options; with OpenRouter only `model` applies (a pin).
     OpenRouter is saved only when named here: no key in the environment ever chooses it.
     provider='google' works like openrouter: a `google` block, only `model`, never chosen by a key.
+    provider='openai' works the same way with an `openai` block.
     """
     supplied=_supplied(vault)
     if mode is not None: supplied['mode']=mode
@@ -1069,6 +1209,12 @@ def set_mode(vault, mode=None, enable=(), disable=(), provider=None, laya=None):
         if not isinstance(supplied.get('google',{}),dict): raise ValueError('config_invalid')
         try: supplied['google']=google_block(dict(supplied.get('google',{}),**options))
         except ValueError: raise ValueError('google_model_invalid' if options else 'config_invalid') from None
+        options={}
+    if supplied.get('provider')=='openai':
+        if set(options)-{'model'}: raise ValueError('laya_option_requires_laya_provider')
+        if not isinstance(supplied.get('openai',{}),dict): raise ValueError('config_invalid')
+        try: supplied['openai']=openai_block(dict(supplied.get('openai',{}),**options))
+        except ValueError: raise ValueError('openai_model_invalid' if options else 'config_invalid') from None
         options={}
     if supplied.get('provider')=='openrouter':
         if set(options)-{'model'}: raise ValueError('laya_option_requires_laya_provider')
