@@ -93,6 +93,18 @@ def openrouter_calibration_lines(result):
             'degistirmez. Olculen model: ' + measured + '.']
 
 
+def google_calibration_lines(result):
+    """Which Gemini Decisions models may change results: the configured one, if measured (jev status)."""
+    block = result.get('google') or {}
+    model = ascii_text(block.get('model'))
+    if result.get('calibration') == 'measured':
+        return ['Google (Gemini Decisions): esikler ' + model + ' uzerinde olculdu. Cevap modeli bildirmez; '
+                'once kendi notlarinda golge modla bak.']
+    measured = ', '.join(ascii_text(m) for m in block.get('measured_models') or []) or '?'
+    return ['Google modeli ' + model + ' olculmedi: puanlari golge moddaki gibi yalniz kaydedilir, sonuclari '
+            'degistirmez. Olculen modeller: ' + measured + '.']
+
+
 def missing_policy_paths(policy):
     """A mistyped .beyin-remote.json entry matches nothing; say so in the human line too."""
     missing = len(policy.get('missing_folders') or []) + len(policy.get('missing_files') or [])
@@ -123,6 +135,8 @@ def jev_lines(result):
         lines.append(ascii_text(result.get('key_variable') or 'TYPESAFE_API_KEY') + ' yok: cagrilar yerel sonuca duser.')
     if result.get('provider') == 'openrouter' and result.get('mode', 'off') != 'off':
         lines += openrouter_calibration_lines(result)
+    if result.get('provider') == 'google' and result.get('mode', 'off') != 'off':
+        lines += google_calibration_lines(result)
     policy = result.get('remote_policy') or {}
     if policy.get('status') == 'error':
         lines.append('Uzak paylasim kurali (.beyin-remote.json) gecersiz: ' + ascii_text(policy.get('error')) +
@@ -1125,6 +1139,10 @@ def human_result(result, command, installed_version=None):
             lines += ['Saglayici: openrouter (OpenRouter Decisions API, alpha; model ' +
                       ascii_text(result.get('openrouter', {}).get('model')) + ')',
                       'Anahtar (OPENROUTER_API_KEY): ' + ('var' if result.get('key_present') else 'yok')]
+        elif provider == 'google':
+            lines += ['Saglayici: google (Gemini Decisions API, v1beta; model ' +
+                      ascii_text(result.get('google', {}).get('model')) + ')',
+                      'Anahtar (GEMINI_API_KEY): ' + ('var' if result.get('key_present') else 'yok')]
         else:
             lines.append('Anahtar: ' + ('var' if result.get('key_present') else 'yok'))
         lines += ['Acil kapatma: ' + ('acik' if result.get('kill_switch') else 'kapali') +
@@ -1454,7 +1472,7 @@ def human_result(result, command, installed_version=None):
             lines.append('Akıllı bağlam desteği (Jev): kapalı (ek işlem gerekmiyor).')
         else:
             lines.append('Akıllı bağlam desteği (Jev): ' + _doctor_jev_mode(jev['mode'], jev.get('provider')) +
-                         (', sağlayıcı: ' + plain_text(jev['provider']) + ' (' if jev.get('provider') in ('laya', 'openrouter')
+                         (', sağlayıcı: ' + plain_text(jev['provider']) + ' (' if jev.get('provider') in ('laya', 'openrouter', 'google')
                           else ' (') + 'otomatik bağlam: ' +
                          ('açık' if jev.get('automatic_model_calls') else 'kapalı') + '), son 24 saat ' +
                          str(jev.get('last_24h', {}).get('calls', 0)) + ' çağrı')

@@ -442,8 +442,8 @@ def _packaged(store, query, cards, project, versions, facets, mode, transport, *
                   scores={k: v for a in advices for k, v in a['scores'].items()},
                   facet_scores={j: {k: v for a in advices for k, v in a['facet_scores'].get(j, {}).items()}
                                 for j in range(len(facets))})
-    # OpenRouter reads `on` as `shadow` per answer from an unmeasured model; one such package keeps
-    # the whole pool unapplied rather than reordering only part of it.
+    # OpenRouter and Google read `on` as `shadow` per answer from an unmeasured model; one such
+    # package keeps the whole pool unapplied rather than reordering only part of it.
     unverified = [a for a in advices if a.get('calibration') == 'unverified_for_model']
     if unverified and {a['mode'] for a in advices} <= {'on', 'shadow'}:
         advice.update(mode='shadow', calibration='unverified_for_model')
@@ -1127,12 +1127,13 @@ def context_limit(mode):
 def _calibration(result, mode, advices=()):
     """Mark decisions made with thresholds nobody measured for this provider.
 
-    OpenRouter is measured per answering model; client.evaluate already read an unmeasured
-    model's `on` as `shadow`, so the mark only explains why nothing was applied.
+    OpenRouter is measured per answering model and Google per configured model; client.evaluate
+    already read an unmeasured model's `on` as `shadow`, so the mark only explains why nothing
+    was applied.
     """
     if not mode.get('valid') or mode.get('mode') == 'off':
         return result
-    if mode.get('provider') == 'openrouter':
+    if mode.get('provider') in ('openrouter', 'google'):
         if any(a.get('calibration') == 'unverified_for_model' for a in advices):
             result['calibration'] = 'unverified_for_model'
     elif not limits(mode)['verified']:
