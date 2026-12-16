@@ -47,7 +47,20 @@ DEFAULTS = dict(mode='off', model='jev-1.13.0', provider='typesafe',
 # Explicit commands are on once a mode is set; the per-turn hook path never is by default.
 FEATURES = ('context', 'review', 'answer', 'auto_context')
 # Providers the jev command can select. A hand-written other value still behaves like typesafe.
-PROVIDERS = ('typesafe', 'vercel', 'laya', 'openrouter')
+PROVIDERS = ('typesafe', 'vercel', 'laya', 'openrouter', 'google')
+# Gemini's Decisions API (gemini-decision-1, gemini-decision-2) answers the same typed questions
+# (noul, score with a criteria list, choice with a criteria object) but takes no `state` object:
+# Jev's state goes as JSON text in `input`, the questions unchanged (live, 2026-12-11, synthetic
+# text). It is a different model, so only the models with their own measured THRESHOLDS row apply
+# their scores; any other model runs as shadow (_google_calibration). Chosen only with
+# `jev ... --provider google`; GEMINI_API_KEY is read only for that provider. The endpoint is fixed:
+# base_url and TYPESAFE_BASE_URL never redirect it. Its model lives in a `google` block so a
+# release that predates it rejects the file after a rollback (advisor off).
+GOOGLE_ENDPOINT = 'https://generativelanguage.googleapis.com/v1beta/decisions'
+# The default for new google setups; both measured models have a row (docs/v3/JEV.md, Google).
+GOOGLE_DEFAULTS = dict(model='gemini-decision-2')
+# scripts/beyin_v3.py mirrors this pattern for argument parsing (tests pin both).
+GOOGLE_MODEL = re.compile(r'gemini-decision-[0-9]{1,3}(?:-[0-9a-z]{1,32})?')
 # OpenRouter's Decisions API takes Jev's own {model, state, questions} body and returns the same
 # typed answers, so the request is sent unchanged apart from the endpoint pin (OPENROUTER_PIN). The endpoint is fixed: base_url and
 # TYPESAFE_BASE_URL never redirect it. Its model lives in an `openrouter` block, like Laya's, so
@@ -86,7 +99,7 @@ OPENROUTER_MODEL = re.compile(r'~typesafe/jev-latest|typesafe/jev-[0-9]{1,3}\.[0
 
 def key_variable(provider):
     """The variable a provider's key is read from. Status names it, never its value."""
-    return dict(openrouter='OPENROUTER_API_KEY', laya='LAYA_API_KEY').get(provider, 'TYPESAFE_API_KEY')
+    return dict(openrouter='OPENROUTER_API_KEY', laya='LAYA_API_KEY', google='GEMINI_API_KEY').get(provider, 'TYPESAFE_API_KEY')
 
 
 def can_reach_measured(model):
@@ -113,17 +126,25 @@ FEATURE_OF = dict(retrieval='context', memory_review='review', evidence_review='
 # engine's own request bodies through the Decisions API, answered by typesafe/jev-1.14-20261014
 # (one run, synthetic Turkish dev sets; docs/v3/JEV.md, OpenRouter). Any other answering model is
 # unverified and evaluate() reads its `on` as `shadow`: scored and logged, never applied.
+# Google rows are keyed by the configured model, because Gemini's answer names no model. Each was
+# measured with the engine's own request bodies (gemini-decision-1 on 2026-12-11, repeated with the
+# same numbers on 2026-12-16; gemini-decision-2 on 2026-12-16; synthetic Turkish dev sets, holdout
+# unchanged; docs/v3/JEV.md, Google). v2 spreads probabilities further, so v1's row does not carry
+# over. Any other Gemini model is unverified and evaluate() reads its `on` as `shadow`.
 THRESHOLDS = {
     ('typesafe', '*'): dict(gate=0.25, keep=0.4, rescue=0.6, confidence=0.8, verified=True),
     ('laya', 'multilingual'): dict(gate=0.25, keep=0.4, rescue=0.6, confidence=0.8, verified=False),
     ('laya', 'english'): dict(gate=0.25, keep=0.4, rescue=0.6, confidence=0.8, verified=False),
     ('openrouter', OPENROUTER_MEASURED): dict(gate=0.25, keep=0.4, rescue=0.6, confidence=0.8, verified=True),
+    ('google', 'gemini-decision-1'): dict(gate=0.2, keep=0.4, rescue=0.6, confidence=0.8, verified=True),
+    ('google', 'gemini-decision-2'): dict(gate=0.3, keep=0.4, rescue=0.7, confidence=0.8, verified=True),
 }
 
 
 def thresholds(provider, model):
-    """For openrouter, `model` is the model a response reported (None before any answer)."""
-    if provider in ('laya', 'openrouter'):
+    """For openrouter, `model` is the model a response reported (None before any answer); for
+    google it is the configured model."""
+    if provider in ('laya', 'openrouter', 'google'):
         return THRESHOLDS.get((provider, model), dict(THRESHOLDS[('typesafe', '*')], verified=False))
     return THRESHOLDS[('typesafe', '*')]
 
@@ -296,7 +317,7 @@ def _supplied(vault):
     if path.is_symlink() or path.stat().st_size > 16000: raise ValueError('config_invalid')
     try: supplied = json.loads(path.read_text(encoding='utf-8'))
     except (json.JSONDecodeError, UnicodeDecodeError): raise ValueError('config_invalid') from None
-    if not isinstance(supplied, dict) or set(supplied) - set(DEFAULTS) - {'env_file', 'laya', 'openrouter'}:
+    if not isinstance(supplied, dict) or set(supplied) - set(DEFAULTS) - {'env_file', 'laya', 'openrouter', 'google'}:
         raise ValueError('config_invalid')
     return supplied
 
@@ -312,6 +333,9 @@ def load_config(vault, kill=None):
     if config['provider'] == 'openrouter':
         # Only the model comes from the block; the endpoint is fixed (OPENROUTER_ENDPOINT).
         config['model'] = config['openrouter']['model']
+    if config['provider'] == 'google':
+        # Only the model comes from the block; the endpoint is fixed (GOOGLE_ENDPOINT).
+        config['model'] = config['google']['model']
     if config['provider'] in SHADOW_ONLY and config['mode'] == 'on':
         # A hand-edited `on` never applies a shadow-only provider's scores; status shows why.
         config['mode'] = 'shadow'
@@ -341,7 +365,24 @@ def _validated(config):
         config['laya'] = laya.validate(config.get('laya', {}))
     if 'openrouter' in config or config['provider'] == 'openrouter':
         config['openrouter'] = openrouter_block(config.get('openrouter', {}))
+    if 'google' in config or config['provider'] == 'google':
+        config['google'] = google_block(config.get('google', {}))
     return config
+
+
+def google_block(block):
+    """The `google` block of jev.json, with defaults applied. Any unknown key is invalid."""
+    if not isinstance(block, dict) or set(block) - set(GOOGLE_DEFAULTS):
+        raise ValueError('config_invalid')
+    block = dict(GOOGLE_DEFAULTS, **block)
+    if not isinstance(block['model'], str) or not GOOGLE_MODEL.fullmatch(block['model']):
+        raise ValueError('config_invalid')
+    return block
+
+
+def google_wire(body):
+    """Jev's body in the Gemini Decisions API shape: the state as JSON text in `input`."""
+    return dict(model=body['model'], input=json.dumps(body['state'], ensure_ascii=False), questions=body['questions'])
 
 
 def openrouter_block(block):
@@ -392,10 +433,28 @@ def _openrouter_calibration(result):
         result['diagnostics'].append('model_unverified')
 
 
+def _google_calibration(result, model):
+    """Like _openrouter_calibration, but by the configured model: Gemini's answer names none.
+
+    Only a model with its own measured row applies its scores; any other model's `on` is read as
+    `shadow`, scored and logged but never applied, on every advisor path.
+    """
+    if thresholds('google', model)['verified']:
+        result['calibration'] = 'measured'
+        return
+    result['calibration'] = 'unverified_for_model'
+    if result['mode'] == 'on':
+        result['mode'] = 'shadow'
+        result['confidence_provenance']['used_for_selection'] = False
+        result['diagnostics'].append('model_unverified')
+
+
 def _environment(config):
     names = ('TYPESAFE_API_KEY','TYPESAFE_BASE_URL','LAYA_API_KEY')
     # OPENROUTER_API_KEY is read only for the provider the user saved; its presence chooses nothing.
     if config.get('provider') == 'openrouter': names += ('OPENROUTER_API_KEY',)
+    # The same for GEMINI_API_KEY: read only when google is the saved provider.
+    if config.get('provider') == 'google': names += ('GEMINI_API_KEY',)
     values = {}
     if config.get('env_file'):
         path = Path(config['env_file'])
@@ -499,6 +558,16 @@ def _opener(endpoint):
 def _transport(endpoint, body, key, timeout):
     request=urllib.request.Request(endpoint,data=json.dumps(body).encode(),
         headers={'Authorization':'Bearer '+key,'Content-Type':'application/json'},method='POST')
+    with _opener(endpoint).open(request,timeout=timeout) as response:
+        raw=response.read(1000001)
+        if len(raw)>1000000: raise ValueError('response_too_large')
+        return json.loads(raw)
+
+
+def _google_transport(endpoint, body, key, timeout):
+    """Gemini API: the key goes in x-goog-api-key (never a URL parameter); redirects are refused."""
+    request=urllib.request.Request(endpoint,data=json.dumps(body,ensure_ascii=False).encode('utf-8'),
+        headers={'x-goog-api-key':key,'Content-Type':'application/json'},method='POST')
     with _opener(endpoint).open(request,timeout=timeout) as response:
         raw=response.read(1000001)
         if len(raw)>1000000: raise ValueError('response_too_large')
@@ -684,6 +753,7 @@ def evaluate(vault, query, candidates, *, source_versions=None, scope='user', fa
         # TYPESAFE_BASE_URL and TYPESAFE_API_KEY never apply to the local backend or to OpenRouter.
         if laya: endpoint=laya.endpoint(config['base_url'])
         elif provider=='openrouter': endpoint=OPENROUTER_ENDPOINT
+        elif provider=='google': endpoint=GOOGLE_ENDPOINT
         else: endpoint=_endpoint(env.get('TYPESAFE_BASE_URL',config['base_url']))
         fingerprint=dict(body=body,scope=scope,sources=source_versions or {},endpoint=endpoint,
                          provider=config['provider'],rubric_version=config['rubric_version'],purpose=purpose,purpose_version=MEMORY_VERSION if purpose=='memory_assessment' else 3 if purpose=='answer_check' else 1,policy=policy.get('policy_revision'),probability_adapter=2,schema=3)
@@ -692,6 +762,8 @@ def evaluate(vault, query, candidates, *, source_versions=None, scope='user', fa
         wire=body
         if provider=='openrouter':
             wire=dict(body,provider=openrouter_routing()); fingerprint['routing']=wire['provider']
+        if provider=='google':
+            wire=google_wire(body); fingerprint['wire']='google_input_json'
         origin='laya_max_probability' if laya else 'provider_response_unverified'
         digest=hashlib.sha256(json.dumps(fingerprint,sort_keys=True,ensure_ascii=False).encode()).hexdigest()
         result['request_hash']=digest
@@ -720,6 +792,7 @@ def evaluate(vault, query, candidates, *, source_versions=None, scope='user', fa
                         result['quantized_probability_count']=count
                         if count: result['diagnostics'].append('quantized_probability')
                     if provider=='openrouter': _openrouter_calibration(result)
+                    if provider=='google': _google_calibration(result,config['model'])
                     if inspect_config(vault) != policy: raise ValueError('configuration_changed')
                     result['cache_hit']=True
                     return result
@@ -743,7 +816,7 @@ def evaluate(vault, query, candidates, *, source_versions=None, scope='user', fa
                                      guard=lambda: inspect_config(vault)==policy and (source_guard is None or source_guard()))
         else:
             result['http_requests'] = 1
-            sender=transport or _transport
+            sender=transport or (_google_transport if provider=='google' else _transport)
         unguarded_sender=sender
         def sender(endpoint, body, key, timeout):
             # Recheck in the dispatch worker, after serialization and queueing.
@@ -755,6 +828,9 @@ def evaluate(vault, query, candidates, *, source_versions=None, scope='user', fa
         # Usage can be valid even when typed answers fail; retain bounded counters.
         usage=raw.get('usage',{}) if isinstance(raw,dict) else {}
         if isinstance(usage,dict):
+            if provider=='google':
+                # Gemini names its counters total_input_tokens / total_output_tokens.
+                usage={k:usage.get('total_'+k) for k in ('input_tokens','output_tokens')}
             result['usage']={k:usage[k] for k in ('input_tokens','output_tokens') if type(usage.get(k)) is int and usage[k]>=0}
             # OpenRouter reports the credits charged; a bounded number, never free text.
             if provider=='openrouter' and type(usage.get('cost')) in (int,float) and math.isfinite(usage['cost']) and 0<=usage['cost']<=1000:
@@ -783,6 +859,7 @@ def evaluate(vault, query, candidates, *, source_versions=None, scope='user', fa
         result['confidence_provenance']=dict(present=present,missing=len(answers)-present,
             used_for_selection=purpose in ('answer_check', 'memory_assessment') and config['mode']=='on',origin=origin)
         if provider=='openrouter': _openrouter_calibration(result)
+        if provider=='google': _google_calibration(result,config['model'])
         if path:
             try:
                 # Store only validated score output: no prompts, credentials or raw provider metadata.
@@ -939,6 +1016,15 @@ def status(vault):
         result.update(openrouter=dict(model=model,endpoint=OPENROUTER_ENDPOINT,measured_model=OPENROUTER_MEASURED),
                       key_variable=key_variable(provider),calibration=calibration,
                       auto_context_applied=calibration!='jev_thresholds_unverified_for_openrouter')
+    if provider=='google':
+        # Gemini's answer names no model, so the configured one decides before any call.
+        model=info['model']
+        measured=thresholds('google',model)['verified']
+        result.update(google=dict(model=model,endpoint=GOOGLE_ENDPOINT,
+                                  measured_models=sorted(m for (p,m),row in THRESHOLDS.items() if p=='google' and row['verified'])),
+                      key_variable=key_variable(provider),
+                      calibration='measured' if measured else 'jev_thresholds_unverified_for_google',
+                      auto_context_applied=measured)
     return result
 
 
@@ -967,6 +1053,7 @@ def set_mode(vault, mode=None, enable=(), disable=(), provider=None, laya=None):
     provider='openrouter' always writes an `openrouter` block for the same rollback reason.
     `laya` carries the --base-url/--model options; with OpenRouter only `model` applies (a pin).
     OpenRouter is saved only when named here: no key in the environment ever chooses it.
+    provider='google' works like openrouter: a `google` block, only `model`, never chosen by a key.
     """
     supplied=_supplied(vault)
     if mode is not None: supplied['mode']=mode
@@ -976,6 +1063,13 @@ def set_mode(vault, mode=None, enable=(), disable=(), provider=None, laya=None):
     if supplied.get('provider') in SHADOW_ONLY and supplied.get('mode',DEFAULTS['mode'])=='on':
         raise ValueError('laya_shadow_only')
     options=dict(laya or {})
+    if supplied.get('provider')=='google':
+        # Like openrouter: the block is always written, so an older release turns the advisor off.
+        if set(options)-{'model'}: raise ValueError('laya_option_requires_laya_provider')
+        if not isinstance(supplied.get('google',{}),dict): raise ValueError('config_invalid')
+        try: supplied['google']=google_block(dict(supplied.get('google',{}),**options))
+        except ValueError: raise ValueError('google_model_invalid' if options else 'config_invalid') from None
+        options={}
     if supplied.get('provider')=='openrouter':
         if set(options)-{'model'}: raise ValueError('laya_option_requires_laya_provider')
         if not isinstance(supplied.get('openrouter',{}),dict): raise ValueError('config_invalid')
