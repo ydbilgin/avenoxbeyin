@@ -277,6 +277,37 @@ class TranslationTest(Case):
                 self.assertTrue(result['degraded'])
                 self.assertEqual((result['scores'], result.get('answer_issue')), ({}, issue))
 
+    def test_only_the_configured_model_or_its_dated_snapshot_is_accepted(self):
+        client.set_mode(self.state, 'shadow', provider='openai')
+        for index, (reported, kept) in enumerate(((LUNA, True), (SNAPSHOT, True), ('gpt-6-luna-other', False),
+                                                  (SNAPSHOT + 'x', False), (SNAPSHOT + '-2026-10-01', False),
+                                                  ('gpt-5-luna', False), ('gpt-6-luna-sol', False))):
+            with self.subTest(reported=reported):
+                fake = Fake(); fake.reply = lambda body: openai_reply(body, model=reported)
+                result = self.evaluate(facets=['model %d' % index], transport=fake)
+                if kept:
+                    self.assertEqual((result['degraded'], result['reported_model']), (False, reported))
+                else:
+                    self.assertEqual((result['degraded'], result['answer_issue'], result['reported_model']),
+                                     (True, 'model_mismatch', None))
+        client.set_mode(self.state, 'shadow', laya=dict(model=SNAPSHOT))
+        fake = Fake(); fake.reply = lambda body: openai_reply(body, model=LUNA)
+        self.assertEqual(self.evaluate(facets=['pinned'], transport=fake).get('answer_issue'), 'model_mismatch')
+        self.assertNotIn('gpt-6-luna-other', self.log_text() + self.cache_text())
+
+    def test_a_cached_answer_naming_another_model_is_not_reused(self):
+        client.set_mode(self.state, 'shadow', provider='openai')
+        fake = Fake()
+        self.evaluate(transport=fake)
+        for path in (self.state / '.cache/jev').glob('*.json'):
+            entry = json.loads(path.read_text(encoding='utf-8'))
+            entry['reported_model'] = 'gpt-6-sol'
+            path.write_text(json.dumps(entry), encoding='utf-8')
+        again = self.evaluate(transport=fake)
+        self.assertFalse(again['cache_hit'])
+        self.assertIn('cache_unavailable', again['diagnostics'])
+        self.assertEqual((len(fake.calls), again['reported_model']), (2, LUNA))
+
     def test_an_answer_without_a_model_is_kept_but_never_applied(self):
         self.measured()
         client.set_mode(self.state, 'on', provider='openai')
@@ -369,7 +400,8 @@ class BudgetTest(Case):
 
     def sizes(self, cards):
         body, _ = client._score_body(client.load_config(self.state), QUERY, cards, [QUERY], 'retrieval')
-        return len(json.dumps(body, ensure_ascii=False)), len(json.dumps(client.openai_wire(body), ensure_ascii=False))
+        # The OpenAI body as the shared transport writes it (ASCII escapes).
+        return len(json.dumps(body, ensure_ascii=False)), len(json.dumps(client.openai_wire(body)))
 
     def limit(self, value):
         self.write(dict(self.saved(), max_input_chars=value))
@@ -385,7 +417,34 @@ class BudgetTest(Case):
         self.assertFalse(fake.calls)
         self.limit(wire)
         self.assertFalse(self.evaluate(candidates=cards, transport=fake)['degraded'])
-        self.assertEqual(len(json.dumps(fake.calls[0]['body'], ensure_ascii=False)), wire)
+        self.assertEqual(len(json.dumps(fake.calls[0]['body'])), wire)
+
+    def test_the_budget_counts_what_the_real_transport_sends_for_non_ascii_text(self):
+        """Turkish letters leave the shared transport as \\uXXXX escapes: six characters each."""
+        client.set_mode(self.state, 'shadow', provider='openai')
+        cards = [dict(id='k0', title='Not', statement='\u015f' * 100, scope='user', domains=[])]
+        _, wire = self.sizes(cards)
+        sent = []
+
+        class Response:
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+            def read(self, n): return b'{"answers": []}'
+
+        class Opener:
+            def open(self, request, timeout):
+                sent.append(request.data.decode('ascii'))
+                return Response()
+
+        with patch.object(urllib.request, 'build_opener', lambda *handlers: Opener()):
+            self.limit(wire - 1)
+            self.assertIn('budget_exceeded', self.evaluate(candidates=cards)['diagnostics'])
+            self.assertFalse(sent)
+            self.limit(wire)
+            self.evaluate(candidates=cards)
+        self.assertEqual(len(sent), 1)
+        self.assertEqual(len(sent[0]), wire)
+        self.assertIn('\\u015f', sent[0])
 
     def test_packages_are_planned_on_the_openai_body(self):
         client.set_mode(self.state, 'shadow', provider='openai')

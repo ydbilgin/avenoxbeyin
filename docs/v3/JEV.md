@@ -595,9 +595,9 @@ Yeniden üretme: istekleri `beyin_v3_jev_client.evaluate` ile `shadow` modda kur
 
 Önceki sürümde Jev'i yeniden açmak istiyorsanız sıra önemlidir:
 
-1. Geri almadan önce bu sürümde `jev off` ya da `jev on --provider typesafe` çalıştırın. İkisi de bloğu saklar; önceki sürüm danışmanı kapalı tutar.
+1. Geri almadan önce bu sürümde sağlayıcıyı değiştirin: `jev off --provider typesafe` (ya da `jev on --provider typesafe`). Yalnız `jev off` yetmez: sağlayıcı adını `google` olarak bırakır. Bloklar saklanır; önceki sürüm danışmanı kapalı tutar.
 2. Geri alın.
-3. Ancak sağlayıcı artık `google` değilse `google` bloğunu `jev.json`'dan silin.
+3. `jev.json`'da `"provider"` satırının artık `google` ya da `openai` olmadığını denetleyin, sonra önceki sürümün tanımadığı blokların hepsini silin (`google`, iki sağlayıcı da seçildiyse `openai` de).
 
 **Yalnız bloğu silip `"provider": "google"` satırını bırakmayın.** Önceki sürümler bilinmeyen sağlayıcı adını `typesafe` gibi okur: `TYPESAFE_API_KEY` tanımlıysa notlar seçmediğiniz TypeSafe'e gider. Bu sürüm bloksuz `google` ayarını reddeder, ama önceki sürüm bu korumayı içermez. Geri almadan sonra 1. adımı atladıysanız bloğu ve `"provider": "google"` satırını birlikte silin.
 
@@ -617,7 +617,7 @@ python beyin.py jev status                  # calibration: jev_thresholds_unveri
 
 ### OpenAI'a ne gönderilir
 
-Giden metin Jev'e gidenle aynıdır (amaç başına sınırlar [Google bölümündeki](#googlea-ne-gönderilir) gibi: `auto_context` 600, `context --jev` 800 karakterlik kesit); gizlilik kapıları aynı koddan geçer. `max_input_chars` Google'daki gibi gönderilen gövdeye uygulanır. Yalnız biçim çevrilir (`openai_wire`): `state` JSON metni olarak `input`'a yazılır, sorular Jev'deki sırayla adlı bir listeye dönüşür. `score` ölçütleri sırayla `levels` olur ve etiketleri sıra numarasıdır (`"0"`, `"1"`, `"2"`); OpenAI'ın `score` değeri bu sıra numaralarının olasılık ağırlıklı ortalamasıdır, yani Jev'in 0-2 ölçeğiyle aynıdır. `choice` ölçütleri `choices` (`value` + `description`) olur.
+Giden metin Jev'e gidenle aynıdır (amaç başına sınırlar [Google bölümündeki](#googlea-ne-gönderilir) gibi: `auto_context` 600, `context --jev` 800 karakterlik kesit); gizlilik kapıları aynı koddan geçer. `max_input_chars` Google'daki gibi gönderilen gövdeye uygulanır; OpenAI gövdesi ASCII kaçışlarıyla gönderildiği için Türkçe bir harf altı karakter sayılır (`\u015f`). Yalnız biçim çevrilir (`openai_wire`): `state` JSON metni olarak `input`'a yazılır, sorular Jev'deki sırayla adlı bir listeye dönüşür. `score` ölçütleri sırayla `levels` olur ve etiketleri sıra numarasıdır (`"0"`, `"1"`, `"2"`); OpenAI'ın `score` değeri bu sıra numaralarının olasılık ağırlıklı ortalamasıdır, yani Jev'in 0-2 ölçeğiyle aynıdır. `choice` ölçütleri `choices` (`value` + `description`) olur.
 
 ```json
 {"model": "gpt-6-luna", "input": "{\"request\": \"...\", \"notes\": {...}}",
@@ -625,11 +625,11 @@ Giden metin Jev'e gidenle aynıdır (amaç başına sınırlar [Google bölümü
                {"type": "predicate", "name": "k0", "instructions": "..."}]}
 ```
 
-Cevaptaki liste ada göre eşlenir ve Jev'in cevap biçimine çevrilir (`_openai_answers`); sonra diğer sağlayıcılarla aynı doğrulayıcılardan geçer. Bir soruya `refusal` gelirse bütün cevap atılır ve yerel sonuç kullanılır. Olasılıklar iki haneye yuvarlanmış gelirse toplam denetimine takılır (`probability_sum`); canlı cevap görülmeden gevşetilmedi.
+Cevaptaki liste ada göre eşlenir ve Jev'in cevap biçimine çevrilir (`_openai_answers`); sonra diğer sağlayıcılarla aynı doğrulayıcılardan geçer. Bir soruya `refusal` gelirse bütün cevap atılır ve yerel sonuç kullanılır. Olasılıklar iki haneye yuvarlanmış gelirse toplam denetimine takılır (`probability_sum`); canlı cevap görülmeden gevşetilmedi. `score` değeri ile `probabilities` dağılımının ağırlıklı ortalamasının tutarlılığı denetlenmez (diğer sağlayıcılarda da denetlenmiyor); canlı cevap görülünce ölçümle birlikte eklenmesi önerilir.
 
 ### OpenAI modeli ve kalibrasyon
 
-OpenAI cevabı modeli bildirir (`model`). Bu yüzden OpenRouter'daki gibi eşik satırını **cevaptaki model** seçer (`_openai_calibration`). Cevaptaki model ayardaki model ya da onun tarihli sürümü değilse cevap atılır (`model_mismatch`). Cevapta model yoksa puanlar tutulur ama hiçbir satırla eşleşmez, gölge kalır. `THRESHOLDS` içinde OpenAI satırı yoktur; satır yalnız aşağıdaki ölçümle, cevabın bildirdiği model adıyla eklenir.
+OpenAI cevabı modeli bildirir (`model`). Bu yüzden OpenRouter'daki gibi eşik satırını **cevaptaki model** seçer (`_openai_calibration`). Cevaptaki model ayardaki model ya da onun tarihli sürümü (ayardaki tarihsiz ada eklenmiş tek bir `-YYYY-AA-GG`) değilse cevap atılır (`model_mismatch`); `gpt-6-luna-other` gibi başka bir ek kabul edilmez. Aynı denetim önbellekten okunan cevaba da uygulanır. Cevapta model yoksa puanlar tutulur ama hiçbir satırla eşleşmez, gölge kalır. `THRESHOLDS` içinde OpenAI satırı yoktur; satır yalnız aşağıdaki ölçümle, cevabın bildirdiği model adıyla eklenir.
 
 ### OpenAI ölçümü (yapılmadı)
 
@@ -641,7 +641,7 @@ Decisions rehberine göre (2026-12-16) önbelleksiz girdi milyon token başına 
 
 ### OpenAI geri alma
 
-`openai` bloğunu tanımayan önceki sürümler komutla yazılmış dosyayı geçersiz sayar ve danışmanı kapatır (`config_invalid`, `mode: "off"`, ağ çağrısı yok). Önceki sürümde Jev'i yeniden açmak için [Google geri alma](#google-geri-alma) sırasını izleyin: önce bu sürümde `jev off` ya da `jev on --provider typesafe`, sonra geri alma, en son blok silinir. Yalnız bloğu silip `"provider": "openai"` satırını bırakmayın: önceki sürümler bunu `typesafe` gibi okur.
+`openai` bloğunu tanımayan önceki sürümler komutla yazılmış dosyayı geçersiz sayar ve danışmanı kapatır (`config_invalid`, `mode: "off"`, ağ çağrısı yok). Önceki sürümde Jev'i yeniden açmak için [Google geri alma](#google-geri-alma) sırasını izleyin: önce bu sürümde `jev off --provider typesafe` (ya da `jev on --provider typesafe`), sonra geri alma, en son tanınmayan blokların hepsi (`openai`, varsa `google`) silinir. Yalnız bloğu silip `"provider": "openai"` satırını bırakmayın: önceki sürümler bunu `typesafe` gibi okur.
 
 ## Yerel Laya arka ucu (isteğe bağlı)
 

@@ -19,7 +19,7 @@ OpenAI API anahtarı olan kullanıcı Jev'i ek bir hesap açmadan kullanamıyor.
 - Ayar `jev.json` içinde `openai: {model}` bloğunda; varsayılan `gpt-6-luna`, kabul edilen biçim `gpt-N-luna[-YYYY-AA-GG]`. Blok her zaman yazılır; önceki sürümler dosyayı geçersiz sayar. Bloksuz `provider: openai` geçersizdir (önceki sürümler onu `typesafe` gibi okurdu).
 - `max_input_chars` gönderilen gövdeye uygulanır (`request_chars`, Google'daki gibi: `input` iki kez kaçışlanır).
 - Çeviri `openai_wire()` / `_openai_answers()`: `noul` → `predicate`, `score` → sıra numarasıyla etiketli `levels`, `choice` → `choices`; cevap listesi ada göre eşlenir ve mevcut doğrulayıcılardan geçer. `refusal` bütün cevabı düşürür.
-- Kalibrasyon cevaptaki modele göre (`_openai_calibration`), OpenRouter gibi. `THRESHOLDS` içinde OpenAI satırı yok: `on` modunda da her cevap `mode: "shadow"`, `calibration: "unverified_for_model"`, `model_unverified`. Cevaptaki model ayardaki modelle (ya da tarihli sürümüyle) uyuşmazsa cevap atılır (`model_mismatch`).
+- Kalibrasyon cevaptaki modele göre (`_openai_calibration`), OpenRouter gibi. `THRESHOLDS` içinde OpenAI satırı yok: `on` modunda da her cevap `mode: "shadow"`, `calibration: "unverified_for_model"`, `model_unverified`. Cevaptaki model ayardaki modelle (ya da tarihsiz ada eklenmiş tek bir `-YYYY-AA-GG` tarihli sürümüyle) uyuşmazsa cevap atılır (`model_mismatch`); önbellekten okunan cevaba da aynı denetim uygulanır.
 
 ## Main ile denklik
 
@@ -36,7 +36,7 @@ Yapılmadı. Google'daki yöntemle yapılacak (aynı veri, aynı seçici, AUC da
 
 ## Geri alma
 
-`jev on --provider typesafe` ya da `jev off`. Önceki sürüme dönüşte `openai` bloğu `config_invalid` sayılır, danışman kapanır. Eski sürümde Jev'i açmak için önce bu sürümde sağlayıcı değiştirilir, sonra blok silinir; yalnız blok silinip `provider: openai` bırakılırsa önceki sürüm TypeSafe'e gönderir.
+`jev on --provider typesafe` ya da `jev off`. Önceki sürüme dönüşte `openai` bloğu `config_invalid` sayılır, danışman kapanır. Eski sürümde Jev'i açmak için önce bu sürümde sağlayıcı değiştirilir (`jev off --provider typesafe`), sonra tanınmayan blokların hepsi silinir; yalnız blok silinip `provider: openai` bırakılırsa önceki sürüm TypeSafe'e gönderir.
 
 ## Doğrulama
 

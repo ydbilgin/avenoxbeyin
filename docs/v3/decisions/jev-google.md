@@ -47,7 +47,7 @@ Embedding aday kaynağı (#1195); Vertex AI uç noktası; `box` soru tipi; Googl
 ## Geri alma
 
 - Bu sürümde: `python beyin.py jev on --provider typesafe` ya da `jev off`. Blok saklanır, zararsızdır. v1'e dönmek için `jev on --provider google --model gemini-decision-1`.
-- Önceki sürüme `rollback`: `google` bloğu önceki sürümlerde `config_invalid` sayılır, danışman kapanır, ağ çağrısı olmaz. Eski sürümde Jev'i açmak için önce bu sürümde `jev on --provider typesafe` (ya da `jev off`), sonra blok silinir; yalnız blok silinip `provider: google` bırakılırsa önceki sürüm TypeSafe'e gönderir (JEV.md, Google geri alma).
+- Önceki sürüme `rollback`: `google` bloğu önceki sürümlerde `config_invalid` sayılır, danışman kapanır, ağ çağrısı olmaz. Eski sürümde Jev'i açmak için önce bu sürümde `jev off --provider typesafe` (ya da `jev on --provider typesafe`; yalnız `jev off` sağlayıcı adını bırakır), sonra tanınmayan blokların hepsi silinir; yalnız blok silinip `provider: google` bırakılırsa önceki sürüm TypeSafe'e gönderir (JEV.md, Google geri alma).
 
 ## Doğrulama
 

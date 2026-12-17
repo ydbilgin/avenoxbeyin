@@ -419,10 +419,15 @@ def request_chars(provider, body):
 
     Google's and OpenAI's bodies carry the state as JSON text inside JSON, so quotes and
     backslashes in notes are escaped twice and the request can be far longer than Jev's body.
+    Each is counted as its transport writes it: Google's as UTF-8 text (_google_transport), OpenAI's
+    with ASCII escapes (_transport), so a non-ASCII letter counts as the six characters sent.
     Other providers keep the count they always had.
     """
-    wire = {'google': google_wire, 'openai': openai_wire}.get(provider)
-    return len(json.dumps(wire(body) if wire else body, ensure_ascii=False))
+    if provider == 'google':
+        return len(json.dumps(google_wire(body), ensure_ascii=False))
+    if provider == 'openai':
+        return len(json.dumps(openai_wire(body)))
+    return len(json.dumps(body, ensure_ascii=False))
 
 
 def _google_model(reported, configured):
@@ -505,12 +510,15 @@ def _openai_answers(raw):
 def _openai_model(reported, configured):
     """An answer that names a model must name the configured one or a dated snapshot of it.
 
+    A snapshot is the configured name plus one `-YYYY-MM-DD` date, and only when the configured
+    name has none; any other suffix (gpt-6-luna-other) is another model and the answer is dropped.
     An answer without a model keeps reported_model None, which no THRESHOLDS row matches: its
     scores are logged like shadow and never applied (_openai_calibration).
     """
-    if reported is None:
+    if reported is None or reported == configured:
         return
-    if not isinstance(reported, str) or (reported != configured and not reported.startswith(configured + '-')):
+    if not (isinstance(reported, str) and OPENAI_MODEL.fullmatch(reported)
+            and re.fullmatch(re.escape(configured) + r'-[0-9]{4}-[0-9]{2}-[0-9]{2}', reported)):
         raise _AnswerInvalid('model_mismatch')
 
 
@@ -928,11 +936,13 @@ def evaluate(vault, query, candidates, *, source_versions=None, scope='user', fa
                     # not reused; the request is sent again with the pin.
                     if provider=='openrouter' and cached.get('reported_provider')!=OPENROUTER_PROVIDER:
                         raise ValueError('cache_provider_unverified')
+                    # A stored model must pass the same check as a fresh answer, before anything is used.
+                    reported=cached.get('reported_model')
+                    if provider=='google': _google_model(reported,config['model'])
+                    if provider=='openai': _openai_model(reported,config['model'])
                     # OpenRouter answers were stored with two-decimal probabilities; read them as written.
                     assign(validate(cached['response'],provider=='openrouter',None))
                     if provider=='openrouter': result['reported_provider']=OPENROUTER_PROVIDER
-                    reported=cached.get('reported_model')
-                    if provider=='google': _google_model(reported,config['model'])
                     if isinstance(reported,str) and re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}',reported): result['reported_model']=reported
                     provenance=cached.get('confidence_provenance',{})
                     if isinstance(provenance,dict) and all(type(provenance.get(k)) is int and 0<=provenance[k]<=len(question_map) for k in ('present','missing')):
